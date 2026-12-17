@@ -13,6 +13,12 @@ This repository reproduces and extends the mechanistic interpretability protocol
 | `experiments/cascade` | $u=ab,\ v=u+c,\ y=vd$ | Multi-step cascade |
 | `experiments/noise` | $y = ab + c + 0\cdot n_1 + 0\cdot n_2$ | Zero-weight noise features + input-column permutation control |
 
+## Model Architecture
+
+![TabPFN-3.5 (Fast) model architecture](figures/fig_tabpfn_v3_5_architecture.png)
+
+A code-grounded schematic of TabPFN-3.5-Fast, drawn from `tabpfn/architectures/tabpfn_v3_5.py` (tabpfn 10.3.0), the Fast checkpoint configuration, and Sections 3.1–3.2 of the TabPFN-3.5 Technical Report (Prior Labs Team, 2026). It uses the same stage notation as the reports (`E0`, `FD1–FD3`, `CA1–CA3`, `L0–L8`, `LN`) and lists the tensor shapes, head counts, and block counts of the Fast checkpoint. Vector version: [`figures/fig_tabpfn_v3_5_architecture.svg`](figures/fig_tabpfn_v3_5_architecture.svg); generator script: [`figures/make_architecture_figure.py`](figures/make_architecture_figure.py).
+
 ## Reports and Documents
 
 - **Full bilingual reports**: [English](reports/report_en.md) · [中文](reports/report_zh.md)
@@ -20,7 +26,7 @@ This repository reproduces and extends the mechanistic interpretability protocol
   - [Baseline improved](docs/实验文档_从激活恢复ab_改进实验.md) · [Baseline initial](docs/实验文档_从激活恢复ab.md) · [Formula reproduction](docs/实验文档_公式复原.md)
   - [hidden_abs](docs/实验文档_隐藏抵消_abs.md) · [hidden_quad](docs/实验文档_隐藏抵消_quad.md) · [context_coeff](docs/实验文档_上下文系数.md) · [cascade](docs/实验文档_多步级联.md) · [noise](docs/实验文档_噪声冗余.md)
 - **Chinese README**: [README_zh.md](README_zh.md)
-- **All-English figures** are in [`figures/`](figures/).
+- **All-English figures** are in [`figures/`](figures/), including the architecture diagram [`fig_tabpfn_v3_5_architecture.png`](figures/fig_tabpfn_v3_5_architecture.png).
 
 ## Project Structure
 
@@ -42,7 +48,9 @@ github_upload/
 │   ├── 实验文档_上下文系数.md
 │   ├── 实验文档_多步级联.md
 │   └── 实验文档_噪声冗余.md
-├── figures/                     # 28 English PNG figures referenced by reports/docs
+├── figures/                     # 29 English PNG figures (+ SVG) referenced by reports/docs
+│   ├── fig_tabpfn_v3_5_architecture.png   # model architecture schematic (+ .svg)
+│   ├── make_architecture_figure.py        # generator for the architecture schematic
 │   ├── fig_probe_ab_layers.png  # 5-seed baseline stage probes
 │   ├── fig_ab_v2_{stages,token,controls}.png
 │   ├── fig_ab_{crossfit,taskvector}.png

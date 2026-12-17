@@ -107,6 +107,10 @@
 
 通过前向钩子捕获 17 个阶段：`E0`（`x_embed`）、`FD1–FD3`（`feature_distribution_embedder.layers[0..2]`）、`CA1–CA2`（`column_aggregator.blocks[0..1]`，8 CLS + $C$ 个 feature Token）、`CA3`（`column_aggregator.out_ln`，8 CLS）、`L0`（`icl_blocks[0]` 输入）、`L1–L8`（8 个 ICL block 输出）、`LN`（`output_norm`）。其中 E0/FD 形状为 $(R,C,128)$，CA1/CA2 为 $(R,8+C,128)$，CA3 为 $(R,8,128)$，L0–LN 为 $(R,1024)$。
 
+![TabPFN-3.5 (Fast) model architecture](../figures/fig_tabpfn_v3_5_architecture.png)
+
+**模型架构示意。** TabPFN-3.5-Fast 的模型架构示意。依据 `tabpfn/architectures/tabpfn_v3_5.py` 源码、`tabpfn-v3.5-fast-20260909.safetensors` 的配置和 TabPFN-3.5 技术报告（Prior Labs Team, 2026）第 3.1–3.2 节绘制，图中阶段代号（`E0`、`FD1–FD3`、`CA1–CA3`、`L0–L8`、`LN`）与本文的探针挂钩一一对应；各模块的输入输出张量形状、头数、层数均取自 Fast checkpoint 的实际配置。矢量版见 [`figures/fig_tabpfn_v3_5_architecture.svg`](../figures/fig_tabpfn_v3_5_architecture.svg)。
+
 主探针协议（除 baseline 的早期 5-seed 脚本外均相同）：20 个 DGP seed（0–19），$N_{\text{context}}=512$，$N_{\text{query}}=2048$；查询行按 `default_rng(5000+seed)` 75/25 切分为 1536 probe-train / 512 probe-test；train 中心化并除以全局 RMS 后作用于 test；用单次 SVD 在 $\alpha\in\text{logspace}(-5,4,19)$ 上做闭式 LOOCV 选择 Ridge $\alpha$，报告 test R²；打乱对照 `shuffled` 用 `default_rng(9000+seed)` 置换主目标行序。原始输入基线在同一查询切分上对原始列做 OLS 线性与全二次项（含平方与两两乘积）拟合。
 
 **Token 语义修正（重要）**：TabPFN-3.5-fast 的特征分组等价于在内部列序上做移位 $-(2^i)$（$i=0,1,2$）后拼接，因此 Token $j$ 覆盖内部列序 $(j+1,j+2,j+4)\bmod C$，而不是连续三列。对 $C=4$（baseline、hidden_abs/quad、context_coeff）两种理解恰好给出相同集合，验证结果为：
