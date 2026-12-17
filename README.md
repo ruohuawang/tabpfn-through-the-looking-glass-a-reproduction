@@ -1,8 +1,8 @@
-# TabPFN through the Looking Glass: a Reproduction
+# TabPFN through the Looking Glass: Reproduction and Extension
 
 **Language / 语言:** **English (current)** · [简体中文](README_zh.md)
 
-This repository reproduces and extends the mechanistic interpretability protocol of Gupta et al. (*TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*, arXiv:2601.08181) on **TabPFN-3.5-fast** (`tabpfn==10.3.0`). It contains the baseline task $y=ab+c$ and five mechanism variants:
+This repository is a **reproduction and extension** of the mechanistic interpretability protocol of Gupta et al. (*TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*, arXiv:2601.08181) on **TabPFN-3.5-fast** (`tabpfn==10.3.0`). It reproduces the baseline linear-probing and cross-fit analyses, and extends the study in three directions: five mechanism variants beyond $y=ab+c$, a three-level decomposition of cross-fit transfer, and a dedicated investigation of conditional-mean confounding in Task Vector steering. It contains the baseline task $y=ab+c$ and five mechanism variants:
 
 The stage/token/cross-fit probing protocol, and the claims about where the intermediate product $ab$ becomes linearly readable, come from **TabPFN Through The Looking Glass** (TTLG, arXiv:2601.08181; TabPFN v2). The mean-difference Task Vector / activation steering experiment follows Appendix G of the later follow-up **Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function** (Gupta et al., arXiv:2606.12917; TabPFN-2.5), which can be viewed as an extension of TTLG and shares the author Dhruv Kumar. In that paper, Appendix G already reports a null steering result on a single task (test MSE improvement +0.0%, recovery −0.8%). We port the protocol to TabPFN-3.5-fast and extend it to all six tasks.
 

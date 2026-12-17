@@ -1,10 +1,10 @@
-# TabPFN in the Looking Glass：组合算术任务的表征探针、跨拟合与 Task Vector 复现报告
+# TabPFN through the Looking Glass：复现与扩展——组合算术任务的表征探针、跨拟合与 Task Vector 研究
 
 > **语言切换 / Language:** **简体中文（当前）** · [English](report_en.md) · [README 中文](../README_zh.md) · [README English](../README.md)
 
 ## 摘要
 
-上下文学习（ICL）使表格基础模型无需更新参数即可从支持集推断预测规律，但其内部表征如何组织中间计算量仍缺乏系统刻画。受 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Gupta et al., arXiv:2601.08181）启发，本文在 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，权重 `tabpfn-v3.5-fast-20260909.safetensors`，8 个 ICL block，`n_estimators=1`，`random_state=42`，Fingerprint ON）上，以统一协议系统研究了 6 个合成组合算术任务：基线 $y=ab+c$，以及 5 个机制变体——隐藏/抵消型中间量（abs 版 $y=(ab)-\mathrm{sign}(a)|ab|+c$，quad 版 $y=(ab)(ab+1)+c$）、上下文依赖系数 $y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$、多步级联 $u=ab,\ v=u+c,\ y=vd$、以及含两个零系数噪声特征且带输入列重排对照的 $y=ab+c+0\cdot n_1+0\cdot n_2$。此外，本文的均值差 Task Vector / 激活 steering 干预借自上述工作的后续扩展 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917）的 Appendix G 协议，并被扩展到全部 6 个任务上。
+上下文学习（ICL）使表格基础模型无需更新参数即可从支持集推断预测规律，但其内部表征如何组织中间计算量仍缺乏系统刻画。本文是对 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Gupta et al., arXiv:2601.08181）的**复现与扩展**：在复现其逐层线性探针、Token 级定位和跨拟合检验的基础上，把分析扩展到 6 个合成组合算术任务（基线 $y=ab+c$，以及隐藏/抵消型中间量、上下文依赖系数、多步级联和噪声冗余特征等五个机制变体），把跨拟合结果拆成同拟合、组内合并和跨拟合迁移三层来考察，并借用其后续扩展 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917）Appendix G 的均值差 Task Vector / 激活 steering 协议，专门排查了加性查询下的条件均值混杂。全部实验在 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，权重 `tabpfn-v3.5-fast-20260909.safetensors`，8 个 ICL block，`n_estimators=1`，`random_state=42`，Fingerprint ON）上完成，六个任务的公式为：基线 $y=ab+c$；隐藏/抵消型中间量（abs 版 $y=(ab)-\mathrm{sign}(a)|ab|+c$，quad 版 $y=(ab)(ab+1)+c$）；上下文依赖系数 $y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$；多步级联 $u=ab,\ v=u+c,\ y=vd$；以及含两个零系数噪声特征且带输入列重排对照的 $y=ab+c+0\cdot n_1+0\cdot n_2$。
 
 在实验流程上，每个任务都使用 20 个数据生成种子，逐阶段（共 17 个前向节点）和逐 Token 做线性探针，同时用原始输入上的线性与全二次预测作为基线参照；为检验结论是否依赖某一次具体拟合，我们对 20 次独立拟合做了 4 折分组交叉验证，分别考察同一拟合内的拟合效果、把组内拟合合并后的表现，以及拿到未见拟合上的跨拟合迁移，并记录了逐拟合的吻合程度和权重余弦。之后我们还在 `L0/L2/L5/LN` 四个位置做了均值差 task vector 与激活 steering 干预，以 `b=0` 的加性查询作为对照，并加入随机方向、打乱方向和反向方向等控制。最主要的结果可以按下面五个问题来概括：
 
@@ -72,7 +72,7 @@
 
 ## 1. 引言
 
-表格基础模型在中小规模结构化数据上表现出接近或超越梯度提升树的上下文推理能力，但其在组合算术任务中的内部计算仍不透明。主论文 TTLG（Gupta et al., arXiv:2601.08181）的研究框架提示：在早期层中，线性探针可以读出中间乘积 $a\cdot b$，Token 级探针揭示 `{a,b}` 共现约束，而跨拟合分析区分“拟合特异坐标对齐”与“跨支持集不变的任务子空间”。其后续扩展 WCL（Gupta et al., arXiv:2606.12917）进一步用 activation patching、注意力头消融和注意力熵做因果定位，并在 Appendix G 中提出对比式激活 steering 协议，用均值差 task vector 检验乘法方向是否具有因果作用。本文的主要复现对象是 TTLG 的探针与跨拟合流程（模型换成 `TabPFN-3.5-fast`），同时在基线 $y=ab+c$ 上补齐 WCL Appendix G 的 task vector 部分，并把该协议扩展到全部六条公式，以回答以下问题：
+表格基础模型在中小规模结构化数据上表现出接近或超越梯度提升树的上下文推理能力，但其在组合算术任务中的内部计算仍不透明。本文是一项基于 TTLG 的**复现与扩展**研究：主论文 TTLG（Gupta et al., arXiv:2601.08181）的研究框架提示，在早期层中线性探针可以读出中间乘积 $a\cdot b$，Token 级探针揭示 `{a,b}` 共现约束，而跨拟合分析区分“拟合特异坐标对齐”与“跨支持集不变的任务子空间”；其后续扩展 WCL（Gupta et al., arXiv:2606.12917）进一步用 activation patching、注意力头消融和注意力熵做因果定位，并在 Appendix G 中提出对比式激活 steering 协议，用均值差 task vector 检验乘法方向是否具有因果作用。我们在 `TabPFN-3.5-fast` 上复现 TTLG 的探针与跨拟合流程，同时在基线 $y=ab+c$ 上补齐 WCL Appendix G 的 task vector 部分，把 steering 协议扩展到全部六条公式，并在多任务变体、跨拟合拆解和条件均值混杂排查上给出独立扩展结果，以回答以下问题：
 
 - 当中间量被隐藏、抵消或变为二次/多步级联时，中间量/最终输出的表征在哪个阶段、哪些 Token 上出现，是否能与最终输出解耦？
 - 当系数随上下文（支持集）变化时，模型是否仍共享同一个 $ab$ 线性子空间，还是主要在输出贡献 $\alpha ab+\beta c$ 上被调制？
