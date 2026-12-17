@@ -7,7 +7,7 @@
 | 目录 | 公式 | 研究重点 |
 |---|---|---|
 | `experiments/ab_plus_c` | $y = ab + c$ | 基线逐阶段/逐 token 探针、复杂度对照、跨拟合、task vector |
-| `experiments/hidden_abs` | $y = (ab) - \operatorname{sign}(a)\lvert ab\rvert + c$ | 隐藏/抵消型中间量（$f=a\lvert b\rvert$） |
+| `experiments/hidden_abs` | $y = (ab) - \mathrm{sign}(a)\lvert ab\rvert + c$ | 隐藏/抵消型中间量（$f=a\lvert b\rvert$） |
 | `experiments/hidden_quad` | $y = (ab)(ab+1) + c$ | 隐藏非线性中间量（$f=m(m+1)$，四次目标） |
 | `experiments/context_coeff` | $y = \alpha_{\text{ctx}}(ab) + \beta_{\text{ctx}}c$ | 支持集相关系数；共享子空间 vs 输出子空间 |
 | `experiments/cascade` | $u=ab,\ v=u+c,\ y=vd$ | 多步级联 |

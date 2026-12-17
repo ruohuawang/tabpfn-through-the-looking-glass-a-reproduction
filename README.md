@@ -7,7 +7,7 @@ This repository reproduces and extends the mechanistic interpretability protocol
 | Folder | Formula | Focus |
 |---|---|---|
 | `experiments/ab_plus_c` | $y = ab + c$ | Baseline stages/tokens, complexity controls, cross-fit, task vector |
-| `experiments/hidden_abs` | $y = (ab) - \operatorname{sign}(a)\lvert ab\rvert + c$ | Hidden/cancelled intermediate ($f=a\lvert b\rvert$) |
+| `experiments/hidden_abs` | $y = (ab) - \mathrm{sign}(a)\lvert ab\rvert + c$ | Hidden/cancelled intermediate ($f=a\lvert b\rvert$) |
 | `experiments/hidden_quad` | $y = (ab)(ab+1) + c$ | Hidden nonlinear intermediate ($f=m(m+1)$, quartic target) |
 | `experiments/context_coeff` | $y = \alpha_{\text{ctx}}(ab) + \beta_{\text{ctx}}c$ | Support-set-dependent coefficients; shared vs output subspace |
 | `experiments/cascade` | $u=ab,\ v=u+c,\ y=vd$ | Multi-step cascade |
