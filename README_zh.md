@@ -1,4 +1,4 @@
-# TabPFN through the Looking Glass: a Reproduction
+# TabPFN in the Looking Glass: a Reproduction
 
 **语言 / Language:** [English](README.md) · **简体中文（当前）**
 
