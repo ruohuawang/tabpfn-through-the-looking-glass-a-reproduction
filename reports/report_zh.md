@@ -1,152 +1,104 @@
-# TabPFN through the Looking Glass：复现与扩展——组合算术任务的表征探针、跨拟合与 Task Vector 研究
+# TabPFN through the Looking Glass：组合算术任务的表征探针、跨拟合与 Task Vector 复现及扩展报告
 
 > **语言切换 / Language:** **简体中文（当前）** · [English](report_en.md) · [README 中文](../README_zh.md) · [README English](../README.md)
 
 ## 摘要
 
-上下文学习（ICL）使表格基础模型无需更新参数即可从支持集推断预测规律，但其内部表征如何组织中间计算量仍缺乏系统刻画。本文是对 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Gupta et al., arXiv:2601.08181；下文简称 **TTLG**，取自标题中的 “Through The Looking Glass”）的**复现与扩展**：在复现其逐层线性探针、Token 级定位和跨拟合检验的基础上，把分析扩展到 6 个合成组合算术任务（基线 $y=ab+c$，以及隐藏/抵消型中间量、上下文依赖系数、多步级联和噪声冗余特征等五个机制变体），把跨拟合结果拆成同拟合、组内合并和跨拟合迁移三层来考察，并借用其后续扩展 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917；下文简称 **WCL**，取自标题中的 “Where Computation Lives”）Appendix G 的均值差 Task Vector / 激活 steering 协议，专门排查了加性查询下的条件均值混杂。全部实验在 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，权重 `tabpfn-v3.5-fast-20260909.safetensors`，8 个 ICL block，`n_estimators=1`，`random_state=42`，Fingerprint ON）上完成，六个任务的公式为：基线 $y=ab+c$；隐藏/抵消型中间量（abs 版 $y=(ab)-\mathrm{sign}(a)|ab|+c$，quad 版 $y=(ab)(ab+1)+c$）；上下文依赖系数 $y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$；多步级联 $u=ab,\ v=u+c,\ y=vd$；以及含两个零系数噪声特征且带输入列重排对照的 $y=ab+c+0\cdot n_1+0\cdot n_2$。
+上下文学习（ICL）使表格基础模型无需更新参数即可从支持集推断预测规律，但其内部表征如何组织中间计算量仍需系统刻画。受 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Gupta et al., arXiv:2601.08181；下文简称 **TTLG**，取自标题中的 “Through The Looking Glass”）启发，本研究在 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，权重 `tabpfn-v3.5-fast-20260909.safetensors`，8 个 ICL block，`n_estimators=1`，`random_state=42`，Fingerprint 开启）上，以统一实验协议研究了 6 个合成组合算术任务：基线 $y=ab+c$，以及 5 个机制变体——隐藏/抵消型中间量（abs 版 $y=(ab)-\mathrm{sign}(a)|ab|+c$，quad 版 $y=(ab)(ab+1)+c$）、上下文依赖系数 $y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$、多步级联 $u=ab,\ v=u+c,\ y=vd$、以及含两个零系数噪声特征并附带输入列重排对照的 $y=ab+c+0\cdot n_1+0\cdot n_2$。Task Vector / 激活 steering 实验采用后续扩展 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917；下文简称 **WCL**，取自标题中的 “Where Computation Lives”）Appendix G 的均值差协议，并移植到 `TabPFN-3.5-fast` 的六个任务上。
 
-在实验流程上，每个任务都使用 20 个数据生成种子，逐阶段（共 17 个前向节点）和逐 Token 做线性探针，同时用原始输入上的线性与全二次预测作为基线参照；为检验结论是否依赖某一次具体拟合，我们对 20 次独立拟合做了 4 折分组交叉验证，分别考察同一拟合内的拟合效果、把组内拟合合并后的表现，以及拿到未见拟合上的跨拟合迁移，并记录了逐拟合的吻合程度和权重余弦。之后我们还在 `L0/L2/L5/LN` 四个位置做了均值差 task vector 与激活 steering 干预，以 `b=0` 的加性查询作为对照，并加入随机方向、打乱方向和反向方向等控制。最主要的结果可以按下面五个问题来概括：
+每个任务均执行 20-seed 逐阶段（17 个前向节点）与逐 Token 线性探针、原始输入线性/全二次基线、20-fit 4 折分组跨拟合（`within-fit` / `pooled-within` / `cross-fit`、组内 $\mathrm{corr}^2$、权重余弦），以及 3-replicate 的均值差（mean-diff）Task Vector / activation steering（`L0`、`L2`、`L5`、`LN`，`b=0` 加性对照及 `random` / `shuffled` / `negative` 控制）。主要发现如下：
 
-**阶段代号说明**：`E0` 是输入嵌入层（`x_embed`）；`FD1–FD3` 是特征分布嵌入模块（`feature_distribution_embedder`）的三层；`CA1–CA3` 是列聚合模块（`column_aggregator`）的各阶段，其中 `CA1`、`CA2` 是两个聚合 block，`CA3` 是聚合后的输出层归一化；`L0–L8` 是 ICL 部分，其中 `L0` 是第一个 ICL block 的输入，`L1–L8` 是 8 个 ICL block 各自的输出（因此 `L2` 指第二个 ICL block 的输出）；`LN` 是最终输出层归一化（`output_norm`）。
+1. **跨算术公式的中间量学习机制可复现**：所有公式的端到端预测均达到较高精度（除重尾四次项的 `hidden_quad` 为 $0.974$ 外，其余 $R^2$ 为 $0.984\text{–}0.999$）；`E0` 的 $ab$ 线性探针均在 $0$ 附近；`FD1–FD2` 出现 $ab$ 线性信号并集中在同时含 `{a,b}` 的 Token；`CA1–CA2` 信号从特征 Token 向 8 个 CLS Token 汇聚（`FEAT_all` 较高 $\rightarrow$ `CLS_all` 追平或超过）；ICL 中后段 $ab$ 线性可读性稳定在 $0.98\text{–}0.995$。
 
-**两篇参考论文的分工与联系**：本报告主要复现和扩展的是 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Aviral Gupta, Armaan Sethi, Dhruv Kumar，arXiv:2601.08181，即 TTLG）的线性探针协议，包括逐层/逐 Token 探测、跨拟合检验，以及该文中的线性系数探针和 Logit Lens 分析。另一篇 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Atharva Gupta, Dhruv Kumar, Murari Mandal, Saurabh Deshpande，arXiv:2606.12917，FMSD @ ICML 2026 workshop，即 WCL）可以看作对 TTLG 的扩展：它把问题从“表征里能读出什么”推进到“哪部分计算真正起作用”，用 activation patching、消融和注意力熵做因果定位，并在 Appendix G 中提出对比式激活 steering 协议，也就是本报告中均值差 Task Vector 干预的来源。两篇论文共享作者 Dhruv Kumar，但研究对象不同：TTLG 使用的是 TabPFN v2，WCL 使用的是 TabPFN-2.5（`tabpfn==6.3.1`，18 层），而本报告统一在 `TabPFN-3.5-fast` 上运行。本报告没有复现 WCL 的注意力头消融和 activation patching 部分，只借用了其 Appendix G 的 steering 协议并加以扩展；因此，下文凡涉及“中间量在哪个阶段变得线性可读、Token 共现和跨拟合一致性”的结论针对的是 TTLG，凡涉及“均值差 Task Vector / steering”的设计、结果与警示针对的是 WCL Appendix G。
+2. **中间量计算完成的时机与任务结构、列排列相关**：`hidden_abs` 的 $f=a|b|$ 在 `FD1–FD3`（$0.88\text{–}0.90$）高于 $ab$（$0.66\text{–}0.82$），其早期 $y$ 高分可由线性 $c$ 与 $a$ 分量解释；`hidden_quad` 的 $ab$ 与 $y$ 在 `FD1` 均已较高（$0.552/0.866$）；`cascade` 中 $v$ 的 `E0/FD1` 分数（$0.46\text{–}0.48$）接近 $c$ 线性基线，$u,v$ 到 `FD2` 才明显出现，而 $y=vd$ 在 `CA1–CA3` 维持在 $\approx 0.50$ 附近（接近原始二次基线的 $cd$ 子项 $0.488$），直到 `L1–L2` 才跃升至 $0.839/0.945$；`noise` 中 $n_1,n_2$ 从 `E0` 到 `L7` 的线性可读性接近 $1.000$（`L8/LN` 轻微降至 $0.977\text{–}0.996$），但 $ab$ 仍只在 `{a,b}` 共现 Token 上形成。
 
-1. **主论文（TTLG）核心结论的复现情况与差异**
-   - **研究目的**：TTLG 的实验目的，是在合成算术任务（如 $y=ab+c$）上通过逐层线性探针、Token 级定位和跨拟合分析，检验 TabPFN 是否会在内部表征中逐步形成可线性读出的中间计算量（如乘积 $a\cdot b$），以及这些计算信号出现在哪些层、哪些 Token 上、是否具有跨上下文的一致性。我们这次则是在 `TabPFN-3.5-fast` 上跑同一套分析，核对我们的结果究竟复现了 TTLG 中的哪些核心结论，又有哪些地方和它的表述不完全一致、需要补充前提条件。
-   - **实验设计**：以 TTLG 分析表格基础模型内部表征的框架为蓝本，在合成任务 $y = ab + c$ 上复现了几个关键分析维度：
-     1. **逐层线性探测**：在网络从嵌入层 `E0` 到特征分布嵌入 `FD1–FD3`、列聚合 `CA1–CA3`，再到上下文学习层 `L0–L8` 和 `LN` 共 17 个位置上挂钩子，用正则化线性回归（Ridge）测试能不能把中间乘积 $ab$ 和最终目标 $y$ 读出来；
-     2. **逐 Token 定位**：分别在单个特征列 Token 和 8 个 CLS Token 上做探针，看中间乘积信号最先落在哪一列、怎么流向全局表征；
-     3. **跨拟合迁移测试**：在 20 个各自独立的上下文/查询集拟合（fit）之间做 4 折分组交叉验证，检验在一个拟合上学到的线性探针，直接拿到没见过的新拟合上还能不能用；
-     4. **均值差 Task Vector 干预（借用 WCL 的 Appendix G 协议）**：WCL 在 TabPFN-2.5 上把“乘法 batch”和“把 $b$ 设成 `0` 的加性 batch”之间的激活均值差当作 task vector 注入残差流，用来检验乘性计算能否被这个方向因果地恢复；我们在 `TabPFN-3.5-fast` 上移植该协议，在 `L0/L2/L5/LN` 等层做注入，看能不能把模型的预测往乘性结果的方向拉回去。
-   - **现象**：
-     - 在 `y = ab + c` 基线上，逐层探测呈现清晰的三段式变化：`E0` 几乎读不出 $ab$（$R^2 \approx -0.012$），`FD1` 跳升到 `0.596`，`FD2` 到 `0.839`，`CA1/CA2` 到 `0.929/0.971`，进入 ICL 层后稳定在 `0.989–0.995`；
-     - 在 Token 分布上，`FD1` 的 $ab$ 信号只出现在同时包含 $a$ 和 $b$ 的 Token 上（如 `col2={a,b,fp}`），随后在 `CA1–CA2` 从特征 Token 汇流到 8 个 CLS Token；
-     - 跨拟合测试中，早期 `FD1–CA2` 的跨拟合原始 $R^2$ 大多是负值（存在明显的拟合级偏移和尺度差异），要到 `L2` 之后才稳步恢复到 `0.957–0.978`；
-     - 在均值差 Task Vector 干预上（WCL Appendix G 协议），基线 `ab+c` 在 `TabPFN-3.5-fast` 上验证集多半选出 $\alpha=0$ 或 `0.2`，测试集 MSE 改善只有约 `+0.12%`，基本和采样噪声差不多。WCL 原文在 TabPFN-2.5 上也只做了乘法这一个任务，得到的同样是否定结果：验证集选出的 $\alpha$ 下测试 MSE 改善约 `+0.0%`、recovery 约 `-0.8%`，作者将其概括为方向跨划分一致（train–val 余弦 `0.71`）但干预无效。
-   - **结论**：
-     - **与 TTLG 一致的地方**：中间交互量确实是在前向传播中逐步变得线性可读的；早期表征满足 `{a,b}` 共现约束，并在列聚合阶段完成向全局表征（CLS）的汇聚；早期单次拟合里“能线性读出”并不等同于跨上下文稳定的统一方向，较深层 ICL 表征的跨拟合一致性要好得多。
-     - **与 TTLG 不一致或需要修正的地方**：第一，“`FD1` 就完成了乘法”不能当成普遍结论（在更复杂的 `C=6` 噪声任务或级联任务中会被推迟，详见第 3 点）；第二，TTLG 中的部分线性系数实验和 Logit Lens 分析，本轮报告尚未展开。
-     - **关于 WCL Appendix G 的 steering 结果**：在基线 `ab+c` 以及 `context_coeff`、`cascade`、`noise` 等没有条件均值捷径的任务上，我们在 `TabPFN-3.5-fast` 上没有看到超出噪声底的因果增益，这一点与 WCL 在 TabPFN-2.5 上的否定结论一致（详见第 5 点）。不同的地方在于，我们扩展到带隐藏项的 `hidden_abs` 和 `hidden_quad` 后，看到了 `29–35%` 的大幅验证集增益，但进一步检查发现这可以用 `b=0` 加性查询下可见的条件均值捷径（$c-0.798a$ / $c+a^2$）解释，不能当作样本级的因果恢复。这说明在不同模型版本（TTLG 用 TabPFN v2，WCL 用 TabPFN-2.5，我们用 `TabPFN-3.5-fast`）或不同任务设定下，steering 的有效性需要更严格的对照基线来把关。
+3. **单拟合可解码性区别于跨拟合稳定子空间**：所有任务在 `FD1–CA2` 的原始 `cross-fit` $R^2$ 多为负（拟合级偏移主导，如 `hidden_abs` `FD3` $ab$ 为 $-168.2$、`context_coeff` `CA1` $ab$ 为 $-180.9$、`cascade` `CA1` $u$ 为 $-270.0$），而组内 $\mathrm{corr}^2$ 仍有 $0.2\text{–}0.9$；`L2` 及之后阶段才稳步恢复。`hidden_quad` 恢复最晚（`L2` 的 $ab$ 为 $0.648$，`L4` 后升至 $0.866$，`L7` 为 $0.934$）；`noise` 与基线轨迹相近（`L2` $ab$ 为 $0.958$ 对基线 $0.957$）。
 
-2. **跨算术公式的中间量学习机制是否可复现**
-   - **研究目的**：如果只盯着最简单的 $y = ab + c$ 看，很容易怀疑我们看到的规律只是这一个公式的巧合。因此把任务扩展到另外 5 个结构各不相同的算术变体上，看看模型内部组织和学习中间量的套路是不是一套普遍机制。
-   - **实验设计**：在保持模型、权重和探测协议完全统一的前提下，除了基线 `ab+c` 之外，另外设计了 5 个任务：隐藏/抵消型中间量（abs 版 $y=(ab)-\mathrm{sign}(a)|ab|+c$、quad 版 $y=(ab)(ab+1)+c$）、上下文依赖系数（$y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$）、多步级联（$u=ab,\ v=u+c,\ y=vd$），以及加入两个零系数噪声特征的任务（$y=ab+c+0\cdot n_1+0\cdot n_2$）。每个任务都跑完整的 20 个数据生成种子的逐阶段和逐 Token 线性探针。
-   - **现象**：
-     - 所有 6 个任务的端到端预测精度都很高（除带四次重尾项的 `hidden_quad` 为 `0.974` 外，其余都在 `0.984–0.999`）；
-     - 不论公式怎么变，在刚嵌入的 `E0` 层，线性探针几乎都读不出真正的乘积项 $ab$（$R^2$ 都在 `0` 附近）；
-     - 一旦进入 `FD1–FD2` 阶段，$ab$ 的线性信号就开始浮现，而且几乎都老老实实待在同时包含 $a$ 和 $b$ 的那些特征 Token 上；
-     - 到了 `CA1–CA2` 列聚合阶段，信号无一例外地开始从特征 Token 向 8 个 CLS Token 扩散和汇聚；
-     - 进入上下文学习（ICL）中后段后，各任务的 $ab$ 线性可读性普遍稳定在 `0.98–0.995` 左右的高位。
-   - **结论**：模型在面对不同形式的组合算术时，确实复用了一套非常稳健的表征演进路径——先在 `E0` 保留原始特征但不急着线性暴露乘积，再在 `FD` 阶段依靠 `{a,b}` 共现把交互信号拉出来，经过 `CA` 阶段汇入 CLS 全局表征，最后在 ICL 层里把信号巩固下来。
+4. **上下文系数主要调制输出子空间**：`context_coeff` 的裸 $ab$ 跨拟合迁移在 `L2` 为 $0.454$，而实际乘上系数的 $\alpha ab$ 为 $0.785$、最终 $y$ 为 $0.856$（到 `L7` 分别为 $0.684/0.893/0.923$）；单 seed 内 $\alpha$ 为常数，线性探针单看单拟合时数值相同，结合跨 fit 与输出目标对比可观察到系数在输出贡献与输出子空间上的作用。
 
-3. **中间量计算完成的时机**
-   - **研究目的**：在基线任务里，`FD1` 阶段就已经能用线性探针读出相当高的 $ab$（`0.596`）。我们想进一步追问：这是否意味着模型在 `FD1` 就已经“完成了乘法运算”，还是说这个时机其实受任务复杂度、特征数量甚至输入列顺序的影响？
-   - **实验设计**：把目光放到列数更多、结构更复杂的两个任务上——一个是特征数达到 `C=6` 的噪声任务（同时做一次输入特征列的重排对照 `perm=[3,1,4,0,2]`，并修正了底层的 `torch.roll` 分组语义），另一个是三步级联任务 $u=ab,\ v=u+c,\ y=vd$。在各层同时比较整层读出、单 Token 读出以及原始特征的线性/二次基线。
-   - **现象**：
-     - 在 `C=6` 噪声任务的原始列序下，`FD1` 整层的 $ab$ 线性可读性几乎是 `0`（`0.002`，只有 `{a,b,n2}` 这一个 Token 是 `0.137`），要到 `FD2` 才跳升到 `0.871`；但仅仅把输入列的顺序重新排了一下，`FD1` 整层的 $ab$ 读出就一下子涨到了 `0.561`；
-     - 在级联任务里，第一步乘积 $u=ab$ 在 `FD1` 还是 `-0.019`，要到 `FD2` 才出现（`0.411`）；而 `FD1` 上测出的 $v=u+c$ 虽然有 `0.483`，但这个数字恰好等于只用原始 $c$ 做线性预测的基线（`0.490`），并不说明模型已经算出了 $u+c$。
-   - **结论**：不能笼统地说“`FD1` 阶段就完成了乘法”。早期 `FD1` 能不能读出中间乘积、能读出多少，明显受特征个数、Token 分组覆盖方式和输入列排列顺序的影响；同时，早期某一个中间量的线性探针分数偏高，也有可能只是其中本来就存在的线性成分（如 $c$）在起作用，必须拿原始基线对比才能避免误判。
+5. **Task Vector 干预需警惕条件均值混杂**：`hidden_abs` 与 `hidden_quad` 注入 mean-diff 方向后验证集 MSE 改善达 $29\text{–}35\%$，测试集约 $+18\text{–}29\%$，方向余弦 $\ge 0.988$；当加性查询把 $b$ 置 $0$ 后，对独立 $b\sim \mathcal{N}(0,1)$ 有可见条件均值 $E[y|a,c]=c-0.798a$（`hidden_abs`，理论 MSE 降幅上限约 $31.8\%$）与 $c+a^2$（`hidden_quad`，理论上限 $30\%$），仅靠可见特征就能达到这一量级。相比之下，无加性条件均值捷径的 `ab_plus_c`、`context_coeff`、`cascade`、`noise` 在验证集上多选出 $\alpha=0$（或 $0.2$），测试集改善在 $0$ 附近（约 $+0.30\%$ 至 $-0.49\%$，位于约 $\pm 1\%$ 的采样/数值噪声底内）。
 
-4. **多步级联任务中，中间量的形成顺序与独立性**
-   - **研究目的**：当算术公式不再是一步“乘完就加”，而是变成“先乘、再加、最后再乘”的三步链条（$u=ab,\ v=u+c,\ y=vd$）时，模型是把三个量同时算出来，还是存在明显的先后次序？各中间量在不同上下文拟合之间的稳定性是不是也不一样？
-   - **实验设计**：在级联任务上，同时对中间量 $u$、中间量 $v$ 和最终输出 $y$ 挂线性探针，横向对比 `E0` 到 `LN` 的 17 个阶段，并与原始输入的线性/全二次基线（特别是二次基线能覆盖的 $cd$ 子项）做对照；同时做 20 个拟合的 4 折分组跨拟合测试，观察哪个目标最先在不同拟合间对齐。
-   - **现象**：
-     - 从 `CA1` 到 `CA3`，中间量 $u$ 和 $v$ 的线性可读性已经很高（`0.885–0.976`），但最终输出 $y=vd$ 却一直卡在 `0.50` 左右，恰好等于原始特征二次基线里 $cd$ 子项的水平（`0.488`）；直到进入上下文学习层的 `L1` 和 `L2`，$y$ 才突然跳升到 `0.839` 和 `0.945`；
-     - 在跨拟合迁移（拿一个拟合上训练的探针去测没见过的拟合）上，三个量恢复变好的先后顺序是：$v$ 最早恢复，其次是 $u$，最后才是 $y$（例如到 `L2` 时，三者的跨拟合表现各有先后，且早期 $v$ 的组内相关性一直高于 $u$）。
-   - **结论**：多步级联计算在模型内部并不是一蹴而就的。`CA` 阶段能读出的一半 $y$ 信号主要来自低阶局部项（$cd$），真正完整的三步交互（$abd + cd$）要推迟到 `L1–L2` 才在线性子空间里成形；同时，不同中间量在跨上下文拟合时的对齐速度也不一致，早期 $v$ 之所以表现得更“稳”，很大程度上是因为它包含了线性可读的 $c$。
-
-5. **上下文系数、噪声特征与 Task Vector 干预（WCL Appendix G 协议）带来的方法学警示**
-   - **研究目的**：最后把三个关键的控制与干预实验合起来追问：第一，当乘法系数随上下文变化时，模型算的是“跨上下文不变的裸 $ab$”还是“带着系数缩放的输出贡献”？第二，塞进没用的噪声特征，模型会不会在表征里把它们直接过滤掉？第三，按照 WCL Appendix G 的均值差 Task Vector 做 steering 干预，在测试集上看到的 MSE 改善到底是不是真正的因果证据？
-   - **实验设计**：分别在三个任务上做针对性设计：
-     1. 在 `context_coeff`（$y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$）中，让 20 个拟合各自拥有不同的系数 $(\alpha_{\text{ctx}}, \beta_{\text{ctx}})$，重点对比“裸 $ab$”“$\alpha ab$”和“$y$”的跨拟合迁移能力；
-     2. 在 `noise` 任务中，同时探测零系数特征 $n_1, n_2$ 在各层的线性可读性，并对比原序与列重排的表现；
-     3. 在全部 6 个任务上统一执行 WCL Appendix G 的均值差 steering 协议：WCL 原文在 TabPFN-2.5 上只对乘法任务 $y=ab+c$ 做了这一个实验，我们把它移植到 `TabPFN-3.5-fast` 并扩展到全部 6 个任务；用 3 组随机种子各运行一遍，种子对 `(model_seed, steering_seed)` 分别为 `(42,43)、(43,44)、(44,45)`；把 $b=0$ 的加性查询作为 baseline，在验证集挑注入强度 $\alpha$，在测试集看 MSE 改善幅度，并与随机、打乱、反向等对照方向以及理论条件均值上限比较。
-   - **现象**：
-     - **上下文系数方面**：在 `L2` 做跨拟合迁移时，裸 $ab$ 的 $R^2$ 只有 `0.454`，但乘上系数的 $\alpha ab$ 能达到 `0.785`，最终 $y$ 更是达到 `0.856`（到了 `L7` 分别为 `0.684 / 0.893 / 0.923`）；
-     - **噪声特征方面**：从 `E0` 到 `L7`，线性探针测出 $n_1, n_2$ 的可读性一直保持在约 `1.000`（到 `L8/LN` 才轻微降到 `0.977–0.996`），但 `FD` 阶段依然只在 `{a,b}` 共现 Token 上形成 $ab$ 信号；
-     - **Task Vector 干预方面**：6 个任务里，只有 `hidden_abs` 和 `hidden_quad` 在验证集上出现了 `29–35%` 的大幅 MSE 改善，其余四个任务在验证集上大多选了 $\alpha=0$ 或极小值，测试集变化没有超出约 `±1%` 的采样噪声底。而算一下数学就会发现，当加性查询把 $b$ 设成 `0` 时，光靠可见的 $a$ 和 $c$ 算出条件期望（`hidden_abs` 为 $c-0.798a$，`hidden_quad` 为 $c+a^2$），理论上就能分别拿到约 `31.8%` 和 `30%` 的 MSE 降幅上限，而且随机方向、打乱方向在大 $\alpha$ 下同样能带来明显改善。
-   - **结论**：上下文系数主要是直接作用在输出子空间上，而不是在跨拟合间维护一个剥离系数的“裸 $ab$ 通用方向”；模型处理无关噪声时，并没有在表征层把噪声特征“删掉”，而是依靠结构上的共现与聚合机制去定位有效交互。最重要的是，均值差 steering 在隐藏变体上看似亮眼的大幅增益，很大程度可以被“加性查询 $b=0$ 下的可见条件均值捷径”解释，**不能直接当作模型在样本层面恢复了隐藏计算的因果证据**；后续如果要做真正的因果验证，必须先把条件均值基线扣除掉，或者改用条件均值无泄漏的实验设计。
+6. **特征分组与列重排的方法学发现**：`TabPFN-3.5-fast` 的特征分组遵循 `torch.roll` 移位 $-(1,2,4)$，Token $j$ 覆盖内部列序 $(j+1,j+2,j+4)\bmod C$；`C=4` 时与连续三列等价，`C=5/6`（`cascade`/`noise`）需按此移位规则对齐 Token 语义。此外，单次输入列重排（`perm=[3,1,4,0,2]`）下端到端精度与 `L2+` 读出保持相近，但早期 `FD1` 轨迹对列排列敏感（`noise` 原序 `FD1` $ab$ 为 $0.002$，重排为 $0.561$；同一 `{a,b,n2}` 集合在两排列下读出 $0.137$ 与 $0.555$）。
 
 ---
 
 ## 1. 引言
 
-表格基础模型在中小规模结构化数据上表现出接近或超越梯度提升树的上下文推理能力，但其在组合算术任务中的内部计算仍不透明。本文是一项基于 TTLG 的**复现与扩展**研究：主论文 TTLG（Gupta et al., arXiv:2601.08181）的研究框架提示，在早期层中线性探针可以读出中间乘积 $a\cdot b$，Token 级探针揭示 `{a,b}` 共现约束，而跨拟合分析区分“拟合特异坐标对齐”与“跨支持集不变的任务子空间”；其后续扩展 WCL（Gupta et al., arXiv:2606.12917）进一步用 activation patching、注意力头消融和注意力熵做因果定位，并在 Appendix G 中提出对比式激活 steering 协议，用均值差 task vector 检验乘法方向是否具有因果作用。我们在 `TabPFN-3.5-fast` 上复现 TTLG 的探针与跨拟合流程，同时在基线 $y=ab+c$ 上补齐 WCL Appendix G 的 task vector 部分，把 steering 协议扩展到全部六条公式，并在多任务变体、跨拟合拆解和条件均值混杂排查上给出独立扩展结果，以回答以下问题：
+表格基础模型在中小规模结构化数据上展现出较强的上下文推理能力，但其内部表示如何在前向传播中组织中间变量与高阶交互仍需深入剖析。Gupta et al.（arXiv:2601.08181）在 TTLG 中通过逐层线性探针、Token 级分析与跨拟合评估研究了 TabPFN 的内部表征；其后续扩展 WCL（Gupta et al., arXiv:2606.12917）进一步用 activation patching、注意力头消融和注意力熵做因果定位，并在 Appendix G 中提出对比式激活 steering 协议。本研究在 TTLG 的表征探测与定位框架基础上，于 `TabPFN-3.5-fast` 上系统扩展了任务维度、跨拟合误差拆解，并将 WCL Appendix G 的均值差向量 $\delta$ 干预实验移植到全部六个任务、系统排查条件均值混杂。
 
-- 当中间量被隐藏、抵消或变为二次/多步级联时，中间量/最终输出的表征在哪个阶段、哪些 Token 上出现，是否能与最终输出解耦？
-- 当系数随上下文（支持集）变化时，模型是否仍共享同一个 $ab$ 线性子空间，还是主要在输出贡献 $\alpha ab+\beta c$ 上被调制？
-- 含零系数噪声特征时，FD 阶段是过滤掉噪声还是被稀释？结论对特征列重排是否不变？
-- mean-diff activation steering 是否真的提供因果证据，还是会被加性查询的条件均值捷径污染？
+六个合成算术任务的设计目的各自对应特定的机制与方法问题：
 
-本文结构：第 2 节给出统一方法与公式定义；第 3 节按公式报告结果并做跨公式综合；第 4 节讨论边界、局限与后续工作；第 5 节索引全部产物。
+* **`ab_plus_c`（$y = ab + c$）**：作为基础对照任务，建立标准乘性交互与加性项共存时的阶段探针基线、Token 汇聚轨迹、跨拟合恢复曲线及 task vector 干预基线。
+* **`hidden_abs`（$y = (ab) - \mathrm{sign}(a)|ab| + c = a(b - |b|) + c$）**：构造隐藏中间量 $f = a|b|$ 与符号门控抵消机制，用于检验中间量、裸乘积 $ab$ 与最终输出 $y$ 在早期阶段的线性可解码性差异，并检验当 $b=0$ 的加性查询存在条件均值 $c - 0.798a$ 时，steering 增益是否受到条件均值捷径的影响。
+* **`hidden_quad`（$y = (ab)(ab+1) + c$）**：引入含四次项 $a^2b^2$ 的重尾非线性目标，用于考察高阶重尾交互下跨拟合子空间的恢复延迟、高维重尾方差对评估指标的影响，以及在 $b=0$ 条件下可见条件均值 $c + a^2$ 对 steering 评估的混杂效应。
+* **`context_coeff`（$y = \alpha_{\text{ctx}}(ab) + \beta_{\text{ctx}}c$）**：使系数随支持集变化而在支持集内部保持固定，用于区分模型在跨上下文拟合中究竟共享稳定的裸 $ab$ 子空间，还是在按系数缩放后的输出贡献 $\alpha ab$ 与最终输出 $y$ 子空间中进行调制。
+* **`cascade`（$u = ab,\ v = u + c,\ y = vd$）**：构建多步串行依赖与三次交互结构，用于刻画多步中间变量与最终输出的形成时序、跨拟合恢复先后次序，以及各阶段对局部线性/二次项与完整高阶交互的暴露程度。
+* **`noise`（$y = ab + c + 0\cdot n_1 + 0\cdot n_2$，附输入列重排对照）**：引入零系数冗余特征与输入列排列变换，用于检验冗余特征在各层的线性可读性、特征分布与列聚合阶段对 `{a,b}` 共现 Token 的选择性，以及早期表示轨迹与端到端预测对输入列重排的敏感性差异。
+
+下文按第 2 节介绍方法与实验设计，第 3 节分任务报告结果与跨公式对比，第 4 节给出五点核心结论，第 5 节讨论局限性与后续工作，第 6 节索引全部产物。
 
 ---
 
 ## 2. 方法与实验设计
 
-### 2.1 数据、模型与六条公式
+### 2.1 模型架构、数据与六条公式
 
-所有实验使用 `TabPFNRegressor(model_path=..., device="cuda", random_state=42, n_estimators=1, inference_config={"FINGERPRINT_FEATURE": True})` 与 `FEATURE_SHIFT_METHOD="shuffle"`，在 RTX 4060 上运行。数据 $a,b,c$（以及相应变体的额外变量）$\stackrel{\text{i.i.d.}}{\sim}\mathcal N(0,1)$，具体为：
+![TabPFN-3.5-fast 模型架构与前向挂钩阶段](../figures/fig_model_architecture.png)
 
-| 编号 | 目录/ID | 公式 | 变量数/C | 目标变量（探针） |
-|---|---|---|---|---|
+**模型架构示意。** TabPFN-3.5-Fast 的模型架构与前向挂钩阶段。依据 `tabpfn/architectures/tabpfn_v3_5.py` 源码、`tabpfn-v3.5-fast-20260909.safetensors` 的配置和 TabPFN-3.5 技术报告（Prior Labs Team, 2026）第 3.1–3.2 节绘制。图中按前向传播分为六个面板：输入与特征分组、群组嵌入（`E0`）、特征分布嵌入（`FD1–FD3`）、列聚合（`CA1–CA3`）、ICL Transformer（`L0–L8`、`LN`）和预测头；底部列出 17 个挂钩阶段。更详细的早期架构图保留在 [`figures/fig_tabpfn_v3_5_architecture.png`](../figures/fig_tabpfn_v3_5_architecture.png)。
+
+所有实验均在 RTX 4060 上使用 `TabPFNRegressor(model_path=..., device="cuda", random_state=42, n_estimators=1, inference_config={"FINGERPRINT_FEATURE": True})` 与 `FEATURE_SHIFT_METHOD="shuffle"` 运行。输入特征 $a,b,c$ 以及变体附加变量均独立采样自标准正态分布 $\mathcal{N}(0,1)$，总列数 $C = \text{变量数} + 1$（含 fingerprint 特征 `fp`）。
+
+| 编号 | 目录 / ID | 公式 | 变量数 / C | 探测目标 |
+| --- | --- | --- | --- | --- |
 | 0 | `ab_plus_c` | $y=ab+c$ | 3 / 4 | `ab`, `y`, `a,b,c` |
 | 1 | `hidden_abs` | $y=(ab)-\mathrm{sign}(a)\lvert ab\rvert+c=a(b-\lvert b\rvert)+c$ | 3 / 4 | `ab`, `f=a\|b\|`, `y`, `a,b,c` |
 | 2 | `hidden_quad` | $y=(ab)(ab+1)+c=m(m+1)+c$ | 3 / 4 | `ab`, `f=m(m+1)`, `y`, `a,b,c` |
 | 3 | `context_coeff` | $y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$ | 3 / 4 | `ab`, `alpha_ab`, `y`, `c`, `a,b` |
 | 4 | `cascade` | $u=ab,\ v=u+c,\ y=vd$ | 4 / 5 | `u`, `v`, `y`, `a,b,c,d` |
-| 5 | `noise` | $y=ab+c+0\cdot n_1+0\cdot n_2$ | 5 / 6 | `ab`, `y`, `c,n1,n2,a,b`；另有输入列重排对照 |
+| 5 | `noise` | $y=ab+c+0\cdot n_1+0\cdot n_2$ | 5 / 6 | `ab`, `y`, `c,n1,n2,a,b`；另设 `perm=[3,1,4,0,2]` 列重排对照 |
 
-其中 `C = 变量数 + 1`（含 fingerprint fp）。公式变体的补充说明：
+各变体的补充设定如下：`hidden_abs` 在 $b>0$ 时 $y=c$，在 $b<0$ 时 $y=2ab+c$，隐藏中间量 $f=\mathrm{sign}(a)|ab|=a|b|$ 与 $ab$ 均纳入探测；`hidden_quad` 令 $m=ab$、$f=m(m+1)$、$y=f+c$，含四次项 $a^2b^2$ 且分布重尾；`context_coeff` 在每个 fit 中用 `default_rng(7000+seed)` 抽取 $\alpha_{\text{ctx}}=(\pm)\,\mathrm{Uniform}(0.5,2.0)$ 与 $\beta_{\text{ctx}}=(\pm)\,\mathrm{Uniform}(0.4,1.6)$，同一 fit 内所有行共享该对系数，不同 fit 之间系数不同；`cascade` 中 $y=vd$ 为 $(a,b,c,d)$ 的三次交互，原始输入全二次基线只能覆盖其中的 $cd$ 线性项（理论相关约 $0.49$，实测 $0.488$）；`noise` 中 $n_1,n_2$ 真实系数为 $0$，重排对照将模型输入列置为 $[n_1,b,n_2,a,c]$ 而标签仍按规范变量计算，仅重复 stage/token 探针。
 
-- **hidden_abs**：$b>0$ 时 $y=c$，$b<0$ 时 $y=2ab+c$，$b=0$ 时 $y=c$；隐藏中间量 $f=\mathrm{sign}(a)|ab|=a|b|$ 与 $ab$ 均为被探测目标。
-- **hidden_quad**：令 $m=ab$，则 $f=m(m+1)=m^2+m$ 是 $m$ 的二次函数，$y=f+c$；目标含四次项 $a^2b^2$，重尾，方差大。
-- **context_coeff**：每个 seed/fit 用 `default_rng(7000+seed)` 抽取 $\alpha_{\text{ctx}}=(\pm)\,\mathrm{Uniform}(0.5,2.0)$、$\beta_{\text{ctx}}=(\pm)\,\mathrm{Uniform}(0.4,1.6)$，同一个 fit 的所有支持/查询行共享这对系数，不同 fit 之间系数不同（即上下文依赖体现在支持集之间，而非样本之间）。
-- **cascade**：$v=u+c$，$y=vd$，$y$ 对 $(a,b,c,d)$ 是三次交互；原始全二次基线只能覆盖其中的 $cd$ 线性项（理论相关约 $0.49$，实测 $0.488$）。
-- **noise**：$n_1,n_2$ 真实系数为 0；另执行 `perm=[3,1,4,0,2]` 的输入列重排对照（模型输入列变为 $[n_1,b,n_2,a,c]$，标签仍按规范变量计算），仅重复 stage/token 探针，不重复 crossfit/taskvector。
+### 2.2 前向钩子、探针协议与 Token 语义
 
-### 2.2 前向阶段、探查协议与 Token 语义
+前向钩子捕获 17 个阶段：`E0`（`x_embed`）、`FD1–FD3`（`feature_distribution_embedder.layers[0..2]`）、`CA1–CA2`（`column_aggregator.blocks[0..1]`，8 个 CLS Token + $C$ 个特征 Token）、`CA3`（`column_aggregator.out_ln`，8 个 CLS Token）、`L0`（`icl_blocks[0]` 输入）、`L1–L8`（8 个 ICL block 输出）以及 `LN`（`output_norm`）。对应张量形状分别为 `E0/FD` 为 $(R,C,128)$，`CA1/CA2` 为 $(R,8+C,128)$，`CA3` 为 $(R,8,128)$，`L0–LN` 为 $(R,1024)$。
 
-通过前向钩子捕获 17 个阶段：`E0`（`x_embed`）、`FD1–FD3`（`feature_distribution_embedder.layers[0..2]`）、`CA1–CA2`（`column_aggregator.blocks[0..1]`，8 CLS + $C$ 个 feature Token）、`CA3`（`column_aggregator.out_ln`，8 CLS）、`L0`（`icl_blocks[0]` 输入）、`L1–L8`（8 个 ICL block 输出）、`LN`（`output_norm`）。其中 E0/FD 形状为 $(R,C,128)$，CA1/CA2 为 $(R,8+C,128)$，CA3 为 $(R,8,128)$，L0–LN 为 $(R,1024)$。
+主探针采用 20 个 DGP seed（`0–19`），$N_{\text{context}}=512$，$N_{\text{query}}=2048$；查询行按 `default_rng(5000+seed)` 切分为 1536 `probe-train` 与 512 `probe-test`，均值中心化与全局 RMS 缩放均在 `probe-train` 拟合后应用于 `probe-test`，单次 SVD 在 $\alpha\in\mathrm{logspace}(-5,4,19)$ 上做闭式 LOOCV 选定 Ridge 正则参数并报告测试集 $R^2$；`shuffled` 对照使用 `default_rng(9000+seed)` 置换主目标行序；原始输入基线在同一查询切分上拟合 OLS 线性与全二次多项式（含平方项与两两交互项）。
 
-![TabPFN-3.5-fast 模型架构与前向挂钩阶段](../figures/fig_model_architecture.png)
+特征分组在底层等价于对内部列序执行移位 $-(2^i)$（$i=0,1,2$）后拼接，因此 Token $j$ 覆盖内部列序 $(j+1,j+2,j+4)\bmod C$。经 `E0` 逐特征线性探针核验后，各设定下特征 Token 实际覆盖的变量集合如下：
 
-**模型架构示意。** TabPFN-3.5-Fast 的模型架构与前向挂钩阶段。依据 `tabpfn/architectures/tabpfn_v3_5.py` 源码、`tabpfn-v3.5-fast-20260909.safetensors` 的配置和 TabPFN-3.5 技术报告（Prior Labs Team, 2026）第 3.1–3.2 节绘制。图中按前向传播分为六个面板：输入与特征分组、群组嵌入（`E0`）、特征分布嵌入（`FD1–FD3`）、列聚合（`CA1–CA3`）、ICL Transformer（`L0–L8`、`LN`）和预测头；底部列出 17 个挂钩阶段，阶段代号（`E0`、`FD1–FD3`、`CA1–CA3`、`L0–L8`、`LN`）与本文的探针挂钩一一对应。更详细的早期架构图保留在 [`figures/fig_tabpfn_v3_5_architecture.png`](../figures/fig_tabpfn_v3_5_architecture.png)。
-
-主探针协议（除 baseline 的早期 5-seed 脚本外均相同）：20 个 DGP seed（0–19），$N_{\text{context}}=512$，$N_{\text{query}}=2048$；查询行按 `default_rng(5000+seed)` 75/25 切分为 1536 probe-train / 512 probe-test；train 中心化并除以全局 RMS 后作用于 test；用单次 SVD 在 $\alpha\in\text{logspace}(-5,4,19)$ 上做闭式 LOOCV 选择 Ridge $\alpha$，报告 test R²；打乱对照 `shuffled` 用 `default_rng(9000+seed)` 置换主目标行序。原始输入基线在同一查询切分上对原始列做 OLS 线性与全二次项（含平方与两两乘积）拟合。
-
-**Token 语义修正（重要）**：TabPFN-3.5-fast 的特征分组等价于在内部列序上做移位 $-(2^i)$（$i=0,1,2$）后拼接，因此 Token $j$ 覆盖内部列序 $(j+1,j+2,j+4)\bmod C$，而不是连续三列。对 $C=4$（baseline、hidden_abs/quad、context_coeff）两种理解恰好给出相同集合，验证结果为：
-
-| 公式 | 原序 Token 语义 |
-|---|---|
-| $C=4$ 四种 | `col0=a+c+fp`, `col1=a+b+c`, `col2=a+b+fp`, `col3=b+c+fp` |
-| cascade（原序） | `col0=b+c+d`, `col1=a+c+fp`, `col2=a+b+d`, `col3=b+c+fp`, `col4=a+d+fp` |
-| noise（原序） | `col0=a+n1+n2`, `col1=b+c+n1`, `col2=c+n2+fp`, `col3=a+b+n2`, `col4=b+n1+fp`, `col5=a+c+fp` |
-| noise（重排） | `col0=a+c+n1`, `col1=a+b+n2`, `col2=c+n2+fp`, `col3=b+c+n1`, `col4=a+b+fp`, `col5=n1+n2+fp` |
-
-这些标签用 `E0` 的逐特征线性探针验证（例如 $y$ 或 $v$ 的线性信号只出现在真正含 $c$ 的 Token 上），并已用于所有 Token 表与图。
+| 设定 | Token 语义对应 |
+| --- | --- |
+| $C=4$ 四种任务 | `col0=a+c+fp`, `col1=a+b+c`, `col2=a+b+fp`, `col3=b+c+fp` |
+| `cascade`（原序） | `col0=b+c+d`, `col1=a+c+fp`, `col2=a+b+d`, `col3=b+c+fp`, `col4=a+d+fp` |
+| `noise`（原序） | `col0=a+n1+n2`, `col1=b+c+n1`, `col2=c+n2+fp`, `col3=a+b+n2`, `col4=b+n1+fp`, `col5=a+c+fp` |
+| `noise`（重排） | `col0=a+c+n1`, `col1=a+b+n2`, `col2=c+n2+fp`, `col3=b+c+n1`, `col4=a+b+fp`, `col5=n1+n2+fp` |
 
 ### 2.3 跨拟合与 Task Vector 协议
 
-**跨拟合**：20 个独立拟合（DGP seed 100–119，`N_QUERY=2048`），4 折分组 CV（`group_seed=4242`）；每折用 15 个 fit 的行训练线性探针，分别在未见拟合（`cross-fit`）与同分布新行（`pooled-within`）上评估，并与单拟合内 75/25 测试（`within-fit`）比较；同时报告各拟合内部的组内预测 $\mathrm{corr}^2$、拟合级偏移 $\|\mathrm{bias}\|$ 以及原始空间 Ridge 权重跨拟合余弦。对 context_coeff，20 个 fit 各有一对不同的 $(\alpha,\beta)$。
+跨拟合实验使用 20 个独立拟合（DGP seed `100–119`，`N_QUERY=2048`）与 4 折分组交叉验证（`group_seed=4242`），每折用 15 个 fit 的行训练线性探针，在未见拟合（`cross-fit`）与同分布新行（`pooled-within`）上评估，并与单拟合内 75/25 切分（`within-fit`）对照，同时记录组内预测 $\mathrm{corr}^2$、平均 $\|\mathrm{bias}\|$ 与原始空间 Ridge 权重跨拟合余弦。
 
-**Task vector / activation steering（来自 WCL Appendix G 的协议）**：该协议借自 *Where Computation Lives Inside TabPFN*（Gupta et al., arXiv:2606.12917）Appendix G 的对比式激活 steering 实验。原文在 TabPFN-2.5（`tabpfn==6.3.1`，18 层）上只针对 $y=a\cdot b+c$ 一个任务，把乘法 batch 与 $b=0$ 的加性 batch 的激活均值差 $\delta$ 注入 Layer 0 残差流，在 train 512 / val 256 / test 256 的划分上得到“方向一致但干预无效”的结论（验证集选出的 $\alpha$ 下 test MSE 改善约 `+0.0%`、recovery 约 `-0.8%`，train–val 方向余弦 `0.71`）。我们移植到 `TabPFN-3.5-fast` 并扩展到全部 6 个任务：用 3 组随机种子各运行一遍：第 1 组 `(model_seed=42, steering_seed=43)`，第 2 组 `(43,44)`，第 3 组 `(44,45)`；独立拟合数据 2000 行（1600 context），steering batch 1024 行切 512 train / 256 val / 256 test。对比乘性 batch $X$ 与加性 batch $X_{\text{add}}$（令 $b=0$，其余特征不变），`target_y = y(X)`、`baseline_y = y(X_add)`；在 train 上计算 $\delta=\mathrm{mean}_i h(X_i)-\mathrm{mean}_i h(X_{\text{add},i})$；对查询行（仅查询行）在 site 处注入 $\alpha\delta$，$\alpha\in\{0,0.1,0.2,0.5,1,1.5,2,3,5,10\}$，在 val 上按 MSE 改善最大选择 $\alpha$，在 test 上报告该 $\alpha$ 的 MSE 改善百分比 `mse_impr=100*(baseline_mse-steered_mse)/baseline_mse` 与逐样本恢复率 `recovery=mean((steered_y-baseline_y)/(target_y-baseline_y))`（仅 $|\mathrm{gap}|>10^{-6}$）及 `gap>0.2` 子集恢复率；site 为 `L0`（`icl_blocks[0]` 输入 1024 维残差）、`L2`、`L5`（对应 block 输出）与 `LN`（`output_norm` 输出）。对照为同范数 random 方向、按行打乱的 shuffled $\delta$、负方向 $-\delta$。几何量包括 $\delta$ 的 train–val 余弦、$\|\delta\|$、逐样本差范数中位数 `psm_med` 及 collapse 比 `psm_med/||δ||`。
+Task Vector / activation steering 协议来自 WCL Appendix G：原文在 TabPFN-2.5（`tabpfn==6.3.1`，18 层）上针对 $y=ab+c$ 一个任务，把乘性 batch 与 $b=0$ 加性 batch 的激活均值差 $\delta$ 注入 Layer 0 残差流，在 train 512 / val 256 / test 256 的划分上报告验证集选出的 $\alpha$ 下 test MSE 改善约 `+0.0%`、recovery 约 `-0.8%`（train–val 方向余弦 `0.71`）。我们将其移植到 `TabPFN-3.5-fast` 并扩展到全部六个任务，执行 3 个 replicate（`(model_seed, steer_seed)` 为 `(42,43)`、`(43,44)`、`(44,45)`），独立拟合数据 2000 行（1600 context），steering batch 1024 行切分为 512 train / 256 val / 256 test。实验比较乘性 batch $X$ 与加性 batch $X_{\text{add}}$（将 $b$ 设为 $0$，其余特征不变），令 `target_y = y(X)`、`baseline_y = y(X_add)`，在 train 上计算均值差向量 $\delta=\mathrm{mean}_i h(X_i)-\mathrm{mean}_i h(X_{\text{add},i})$，对查询行在 `L0`、`L2`、`L5` 与 `LN` 注入 $\alpha\delta$（$\alpha\in\{0,0.1,0.2,0.5,1,1.5,2,3,5,10\}$），按验证集 MSE 改善最大选择 $\alpha$ 并在测试集报告 MSE 改善百分比 `mse_impr=100*(baseline_mse-steered_mse)/baseline_mse` 与逐样本恢复率 `recovery`，同时对比同范数 `random`、行打乱 `shuffled` 与反向 `negative`（$-\delta$）对照。
 
 ---
 
 ## 3. 实验结果与机制分析
 
-### 3.1 基线：$y=ab+c$（阶段、Token、对照、跨拟合与 Task Vector）
+### 3.1 基线任务：$y=ab+c$
 
-模型端到端测试 R² $0.99865\pm0.00105$，MSE $0.00265\pm0.00205$。
+在 $y=ab+c$ 基线上，模型端到端测试集 $R^2$ 为 $0.99865\pm0.00105$，MSE 为 $0.00265\pm0.00205$。结合 `fig_probe_ab_layers.png` 与 `fig_ab_v2_stages.png` 可见，线性探针读出 $ab$ 的轨迹呈现出清晰的三段式上升：`E0` 接近零（$-0.012\pm0.042$），`E0→FD1` 跃升 $+0.6079$（20/20 seed 正向），`FD1→FD2` 再增 $+0.2429$，`FD2→FD3` 基本持平（$+0.0032$），随后在 `CA1/CA2` 升至 $0.929/0.971$，并在 `L1–L7` 稳定在 $0.989\text{–}0.995$。
 
 ![5-seed baseline stage probes](../figures/fig_probe_ab_layers.png)
 
+**5-seed 基线阶段探针。** 早期 5 个种子脚本得到的逐层线性探针结果。
+
 ![20-seed stage-level linear probes and fingerprint ablation](../figures/fig_ab_v2_stages.png)
 
-| 阶段 | $ab$ R² | $ab$ 中位数 | $z$ R² | `shuffled` |
-|---|---|---|---|---|
+**20-seed 基线阶段探针。** `ab`、`y` 与原始输入分量的阶段读出，以及 fingerprint 消融结果。
+
+| 阶段 | $ab$ $R^2$ | $ab$ 中位数 | $z$ $R^2$ | `shuffled` |
+| --- | --- | --- | --- | --- |
 | E0 | $-0.012\pm0.042$ | $-0.015$ | $0.483\pm0.045$ | $-0.016$ |
 | FD1 | $0.596\pm0.061$ | $0.595$ | $0.795\pm0.038$ | $-0.016$ |
 | FD2 | $0.839\pm0.070$ | $0.849$ | $0.917\pm0.041$ | $-0.012$ |
@@ -159,307 +111,243 @@
 | L7 | $0.995\pm0.006$ | $0.997$ | $0.998\pm0.003$ | $-0.011$ |
 | LN | $0.985\pm0.016$ | $0.991$ | $0.994\pm0.007$ | $-0.012$ |
 
-结果呈三段式：`E0` 线性 $ab$ 为零；`E0→FD1` 出现最大跃升（$+0.6079$，95% CI $[+0.5755,+0.6402]$，$t=39.31$，$p=1.15\times10^{-19}$，20/20 正向），`FD1→FD2` 再增 $+0.2429$（$t=17.19$），`FD2→FD3` 变化不显著（$+0.0032$，$p=0.461$）；`CA1/CA2` 升至 $0.929/0.971$，`L1–L7` 饱和在 $0.989\text{–}0.995$。
+`fig_ab_v2_token.png` 显示，`FD1` 上 $ab$ 的线性信号集中在同时含 `{a,b}` 的 `col1` 和 `col2`，且 `col2={a,b,fp}`（$0.585$）高于 `col1={a,b,c}`（$0.079$）；`CA1` 时 4 个特征 Token 均出现信号，`FEAT_all`（$0.918\pm0.068$）高于 `CLS_all`（$0.785\pm0.036$），到 `CA2` `CLS_all`（$0.965\pm0.023$）追平并超过 `FEAT_all`（$0.922\pm0.047$）。
 
 ![Token-level probes and column-aggregator subsets (ab+c)](../figures/fig_ab_v2_token.png)
 
-Token 级探针（`col0={a,c,fp}`、`col1={a,b,c}`、`col2={a,b,fp}`、`col3={b,c,fp}`）显示：`E0` 全列为零；`FD1` 仅 `{a,b}` 共现的 `col1/col2` 显著，且 `col2`（含 fp，不含 $c$）$0.585$ 远高于 `col1` $0.079$；`FD2/FD3` 两者均升至 $0.73\text{–}0.77$；`CA1` 全部 4 个 feature Token 都出现信号，`FEAT_all` $0.918\pm0.068$ > `CLS_all` $0.785\pm0.036$，到 `CA2` `CLS_all` 升至 $0.965\pm0.023$，与 `FEAT_all` $0.922\pm0.047$ 及全 Token $0.971\pm0.013$ 持平，即特征→CLS 的分布式汇流。
+**基线 Token 级探针与列聚合子集。** 特征 Token 与 CLS Token 上的逐 Token 读出。
+
+`fig_ab_v2_controls.png` 进一步表明：`CA1/CA2` 展平维度 `1536` 等于训练行数时，无正则 OLS 会严重过拟合（测试 $R^2$ 约 $-53.43/-210.70$），LOOCV Ridge 更为稳健；`E0` 处 2 隐层 MLP 在含 `{a,b}` Token 上可达 $0.975\text{–}0.985$，反映早期原始信息仍可通过非线性探针读出；`FD1` 上 `PCA-128` 接近 $0$、`PCA-256` 为 $0.419$、`RP-256` 为 $0.369\pm0.034$，均低于全维 Ridge 的 $0.596$，而 `L2/L7` 上 `PCA-128` 达 $0.977/0.989$，说明中后期子空间更为紧凑；关闭 fingerprint（$C=4\to3$）后整体 $R^2$ 仍为 $0.99876\pm0.00079$，`FD1` 均值 $0.228\pm0.921$（中位数 $0.443$）受 seed 0 单个离群点（$R^2=-3.639$，约占测试 SSE 的 $89\%$）影响较大。
 
 ![Probe complexity, subspace controls, raw baselines, and fingerprint ablation](../figures/fig_ab_v2_controls.png)
 
-对照实验（图 4）给出三点方法学结论：（i）`CA1/CA2` 展平维度 1536 等于训练行数时，无正则 OLS 严重过拟合（$R^2\approx-53.43/-210.70$），LOOCV Ridge 与弱正则 $10^{-2}$ 稳定；（ii）`E0` 的 2-hidden MLP 探针在含 `{a,b}` Token 上已达 $0.975\text{–}0.985$，说明早期只是原始 $a,b$ 信息非线性可用，不能解读为模型已算出乘积；（iii）`FD1` 上 `PCA-128` 降到 $\approx0$、`PCA-256` $0.419$、随机投影 `RP-256` $0.369\pm0.034$，均低于全维 Ridge $0.596$，说明早期方向分散于非主成分子空间；而 `L2/L7` 的 `PCA-128` 仍有 $0.977/0.989$，子空间更紧凑。指纹关闭（$C=4\to3$）时端到端 R² 仍 $0.99876\pm0.00079$，但 Token 分组覆盖结构同时改变，故只作描述性对比；`FD1` 关闭指纹的均值受 seed 0 单个极端点（$R^2=-3.639$，占 test SSE 约 89%）影响，均值 $0.228\pm0.921$、中位数 $0.443$。
+**基线复杂度与子空间对照。** OLS/Ridge 对比、MLP 与 PCA/RP 子空间探针、原始输入基线及 fingerprint 消融。
+
+| 阶段 | `within-fit` | `pooled-within` | `cross-fit` | `cross` 组内 $\mathrm{corr}^2$ | 平均 $\lVert\mathrm{bias}\rVert$ |
+| --- | --- | --- | --- | --- | --- |
+| FD1 | `0.581 ± 0.076` | `0.492 ± 0.009` | `-2.283 ± 0.826` | `0.399 ± 0.020` | `1.37` |
+| FD2 | `0.852 ± 0.044` | `0.708 ± 0.006` | `-0.145 ± 0.435` | `0.603 ± 0.022` | `0.60` |
+| FD3 | `0.856 ± 0.036` | `0.700 ± 0.004` | `-56.026 ± 33.039` | `0.556 ± 0.048` | `6.34` |
+| CA1 | `0.946 ± 0.020` | `0.869 ± 0.004` | `-39.656 ± 27.906` | `0.599 ± 0.024` | `5.36` |
+| CA2 | `0.971 ± 0.014` | `0.959 ± 0.001` | `-1.293 ± 1.111` | `0.701 ± 0.013` | `1.13` |
+| CA3 | `0.961 ± 0.022` | `0.921 ± 0.004` | `0.467 ± 0.203` | `0.777 ± 0.024` | `0.45` |
+| L2 | `0.993 ± 0.007` | `0.988 ± 0.002` | `0.957 ± 0.004` | `0.974 ± 0.005` | `0.10` |
+| L4 | `0.992 ± 0.008` | `0.988 ± 0.001` | `0.970 ± 0.007` | `0.982 ± 0.003` | `0.08` |
+| L7 | `0.994 ± 0.007` | `0.991 ± 0.001` | `0.978 ± 0.007` | `0.987 ± 0.002` | `0.06` |
+| LN | `0.983 ± 0.012` | `0.979 ± 0.002` | `0.966 ± 0.009` | `0.974 ± 0.005` | `0.06` |
 
 ![4-fold group cross-fit results for ab+c](../figures/fig_ab_crossfit.png)
 
-| 阶段 | within-fit | pooled-within | cross-fit | cross 组内 $\mathrm{corr}^2$ | 平均 $\|\mathrm{bias}\|$ |
-|---|---|---|---|---|---|
-| FD1 | $0.581\pm0.076$ | $0.492\pm0.009$ | $-2.283\pm0.826$ | $0.399\pm0.020$ | 1.37 |
-| FD2 | $0.852\pm0.044$ | $0.708\pm0.006$ | $-0.145\pm0.435$ | $0.603\pm0.022$ | 0.60 |
-| FD3 | $0.856\pm0.036$ | $0.700\pm0.004$ | $-56.026\pm33.039$ | $0.556\pm0.048$ | 6.34 |
-| CA1 | $0.946\pm0.020$ | $0.869\pm0.004$ | $-39.656\pm27.906$ | $0.599\pm0.024$ | 5.36 |
-| CA2 | $0.971\pm0.014$ | $0.959\pm0.001$ | $-1.293\pm1.111$ | $0.701\pm0.013$ | 1.13 |
-| CA3 | $0.961\pm0.022$ | $0.921\pm0.004$ | $0.467\pm0.203$ | $0.777\pm0.024$ | 0.45 |
-| L2 | $0.993\pm0.007$ | $0.988\pm0.002$ | $0.957\pm0.004$ | $0.974\pm0.005$ | 0.10 |
-| L4 | $0.992\pm0.008$ | $0.988\pm0.001$ | $0.970\pm0.007$ | $0.982\pm0.003$ | 0.08 |
-| L7 | $0.994\pm0.007$ | $0.991\pm0.001$ | $0.978\pm0.007$ | $0.987\pm0.002$ | 0.06 |
-| LN | $0.983\pm0.012$ | $0.979\pm0.002$ | $0.966\pm0.009$ | $0.974\pm0.005$ | 0.06 |
+**基线 4 折分组跨拟合结果。** `within-fit`、`pooled-within` 与 `cross-fit` 三层的 $R^2$、组内相关与偏差。
 
-早期 cross-fit 深负主要由拟合级偏移 $\|\mathrm{bias}\|$ 与尺度造成，组内 $\mathrm{corr}^2$ 仍有 $0.399\text{–}0.777$；`L2` 起恢复至 raw R² $0.957\text{–}0.978$、组内 $\mathrm{corr}^2$ $0.974\text{–}0.987$，`bias` 降至 $0.06\text{–}0.10$。
-
-**基线 Task vector**（从早期 5 个种子的初步实验补齐为 3 组随机种子的统一流程）：校验 full test R² $0.99963\pm0.00012$，加性预测对控制目标 $c$ 的 MSE $0.00017\pm0.00009$；几何 L0 余弦 $0.993$、$\|\delta\|=14.88$、collapse $2.20$；L2 $0.989/16.95/2.10$；L5 $0.976/19.10/2.58$；LN $0.870/0.74/6.47$。Val 选出 $\alpha$ 为 L0 $[0.2,0,0]$、L2 $[0.2,0,0]$、L5 $[1,0,0]$、LN $[0.5,0,0]$；test MSE 改善 L0 $+0.116\pm0.178\%$、L2 $+0.124\pm0.176\%$、L5 $+0.161\pm0.181\%$、LN $+0.126\pm0.176\%$，recovery 全为小幅负值（$-0.083$ 至 $-0.138$）；L0 对照 random $+0.690\pm0.563\%$、shuffled $+0.184\pm0.739\%$、negative $-1.168\pm2.270\%$。因此 $ab+c$ 上 mean-diff 注入几乎没有可泛化增益，且 $\alpha=0$ 时预测与 baseline 的微小数值差已可解释该量级。
+`fig_ab_crossfit.png` 显示，`FD1–CA2` 阶段原始 `cross-fit` $R^2$ 为负主要源于较大的拟合级偏移 $\|\mathrm{bias}\|$，而组内 $\mathrm{corr}^2$ 仍维持在 $0.399\text{–}0.777$；`L2` 起原始 `cross-fit` $R^2$ 恢复至 $0.957\text{–}0.978$，组内 $\mathrm{corr}^2$ 达 $0.974\text{–}0.987$。`fig_ab_taskvector.png` 中 `L0–L5` 的均值差方向余弦达 $0.976\text{–}0.993$，但注入后测试集 MSE 改善仅约 $+0.12\%\text{–}+0.16\%$，无显著超出噪声底的增益。
 
 ![Task-vector steering for ab+c](../figures/fig_ab_taskvector.png)
 
-### 3.2 隐藏/抵消中间量（abs 版）：$y=(ab)-\mathrm{sign}(a)|ab|+c$
+**基线 Task Vector steering。** 均值差方向几何、验证集 $\alpha$ 选择与测试集 MSE 改善。
 
-等价地 $f=\mathrm{sign}(a)|ab|=a|b|$，$y=ab-f+c=a(b-|b|)+c$；$b>0$ 时 $y=c$，$b<0$ 时 $y=2ab+c$。端到端测试 R² $0.99755\pm0.00158$，MSE $0.00754\pm0.00527$。
+### 3.2 隐藏抵消中间量：`hidden_abs` 与 `hidden_quad`
+
+`hidden_abs`（$y = a(b-|b|) + c$）的端到端测试集 $R^2$ 为 $0.99755\pm0.00158$，MSE 为 $0.00754\pm0.00527$。`fig_hidden_abs_stage.png` 与 `fig_hidden_abs_token.png` 显示，`E0` 上 $f=a|b|$ 与 $y$ 分别为 $0.624$ 与 $0.549$，接近原始输入线性基线（$0.638$ 与 $0.560$，主要来自线性 $c$ 与 $a$ 分量）；`FD1–FD3` 呈现 $f$（$0.88\text{–}0.90$）$> y$（$0.85\text{–}0.91$）$> ab$（$0.66\text{–}0.82$）的层级差，`CA1` 起三者升至 $0.94\text{–}0.995$，且 `CA1` 处 `CLS_all`（$0.975$）已超过 `FEAT_all`（$0.906$）。
 
 ![Stage-level probes (hidden_abs)](../figures/fig_hidden_abs_stage.png)
 
-| 阶段 | $ab$ | $f=a\|b\|$ | $y$ |
-|---|---|---|---|
-| E0 | $-0.031\pm0.052$ | $0.624\pm0.038$ | $0.549\pm0.048$ |
-| FD1 | $0.658\pm0.084$ | $0.898\pm0.022$ | $0.853\pm0.031$ |
-| FD2 | $0.823\pm0.080$ | $0.899\pm0.032$ | $0.908\pm0.039$ |
-| FD3 | $0.788\pm0.084$ | $0.882\pm0.041$ | $0.896\pm0.028$ |
-| CA1 | $0.973\pm0.011$ | $0.949\pm0.018$ | $0.978\pm0.008$ |
-| CA2 | $0.980\pm0.011$ | $0.988\pm0.005$ | $0.991\pm0.004$ |
-| L2 | $0.984\pm0.010$ | $0.984\pm0.006$ | $0.994\pm0.004$ |
-| L7 | $0.980\pm0.008$ | $0.982\pm0.005$ | $0.995\pm0.004$ |
-| LN | $0.936\pm0.016$ | $0.944\pm0.013$ | $0.985\pm0.013$ |
-
-辅助目标 $a,b,c$ 全程线性 R² 约 $1.000$（仅 L8/LN 略降至 $0.993\text{–}0.996$）。原始输入基线：`ab` 线性 $-0.010$ / 全二次 $1.000$；$f$ 线性 $0.638\pm0.026$ / 全二次 $0.628\pm0.028$；$y$ 线性 $0.560\pm0.033$ / 全二次 $0.875\pm0.017$。要点：`E0` 的 $f/y$ 已分别有 $0.62/0.55$，接近原始线性基线，来自线性 $c$ 与 $a$ 分量；`FD1–FD3` 出现 $f$（$0.88\text{–}0.90$）$>$ $y$（$0.85\text{–}0.91$）$>$ $ab$（$0.66\text{–}0.82$）的层级差；`CA1` 起三者收敛到 $0.95\text{–}0.99$。这说明中间量 $ab$ 与最终输出 $y$ 的线性可解码性在早期明显解耦，但早期 $y$ 高不代表模型先算出了 $y$，`FD1` 出现 $ab$ 也不代表“FD1 完成乘法”。
+**`hidden_abs` 阶段探针。** 17 个阶段上 $f$、$ab$、$y$ 与输入分量的线性读出。
 
 ![Token-level probes (hidden_abs)](../figures/fig_hidden_abs_token.png)
 
-Token 级：`FD1` 的 $ab$ 仅在 `col2={a,b,fp}`（$0.616\pm0.060$）和 `col1={a,b,c}`（$0.317\pm0.124$）为正，`col0/col3` $\approx0$；`FD2/FD3` 两者分别为 $0.734/0.657$ 与 $0.528/0.517$。$y$ 在含 $c$ 的 `col1` 更高（`FD1–FD3` $0.667\to0.805\to0.820$），`col2` 仅 $0.45\text{–}0.49$，`E0` 的 $y$ 已在含 $c$ 的 `col0/col1` 约 $0.53\text{–}0.54$；`CA1` `col1` $ab/y=0.865/0.931$，CLS 单 token $0.699\text{–}0.809$（`CA2` CLS 范围 $0.699\text{–}0.890$）。列聚合 `CA1` 的 `CLS_all` $0.975$ 已超过 `FEAT_all` $0.906$，`CA2` $0.981$ vs $0.923$，`CA3` $0.962$。
+**`hidden_abs` Token 级探针。** 早期阶段特征 Token 与 CLS Token 的逐 Token 读出。
+
+`fig_hidden_abs_crossfit.png` 中原始 `cross-fit` 在 `FD1–CA1` 多为负（`FD3` $ab$ 为 $-168.2$），`L2` 时 $ab$ 升至 $0.874$、$y$ 升至 $0.964$（权重余弦全程 $0.25\text{–}0.51$）。`fig_hidden_abs_taskvector.png` 中注入 $\delta$ 后 `L0` 验证集 MSE 改善达 $29\text{–}33\%$，测试集改善 $+28.95\pm3.77\%$。由于加性查询把 $b$ 置 $0$ 后可见特征为 $(a,0,c)$，对独立 $b\sim\mathcal{N}(0,1)$ 有条件期望 $E[y|a,c]=c+aE[b-|b|]=c-0.798a$（$E|b|=\sqrt{2/\pi}\approx0.798$），仅用可见特征即可将 MSE 最多降低 $0.798^2/2\approx31.8\%$，且 `random`/`shuffled` 对照在大 $\alpha$ 下亦可达 $15\text{–}20\%$ 改善，说明该增益包含条件均值捷径效应。
 
 ![Cross-fit results (hidden_abs)](../figures/fig_hidden_abs_crossfit.png)
 
-跨拟合（$ab$ / $y$）：`FD1` raw cross-fit $-1.103$ / $0.141$（组内 $\mathrm{corr}^2$ $0.462$ / $0.731$）；`FD2` $-1.061$ / $-0.080$；`FD3` $-168.2$ / $-156.8$（组内 $0.312$ / $0.619$）；`CA1` $-1.682$ / $-1.340$（组内 $0.871$ / $0.872$）；`CA2` 转正 $0.476$ / $0.635$（组内 $0.847$ / $0.938$）；`CA3` $0.623$ / $0.843$；`L2` $0.874$ / $0.964$（组内 $0.935$ / $0.983$）；`L4` $0.931$ / $0.977$；`L7` $0.934$ / $0.984$；`LN` $0.885$ / $0.976$。早期 $y$ 的组内 $\mathrm{corr}^2$ 始终高于 $ab$，权重余弦全程 $0.25\text{–}0.51$。
-
-Task vector：校验 full test R² $0.999$，加性预测对 $c$ 的 MSE $0.001$，对 full target 的 MSE $1.672\pm0.093$（gap $1.712\pm0.101$）。几何量见下表；mean-diff 方向余弦 L0–L5 $\ge 0.988$。注入后 val/test 改善很大：L0 val $\alpha=[1.5,2,2]$，test MSE $+28.95\pm3.77\%$，recovery $2.553\pm1.538$（gap>0.2：$0.722\pm0.086$）；L2 $[2,3,3]$，$+22.25\pm4.29\%$；L5 $[3,3,3]$，$+18.71\pm3.92\%$；LN $[1.5,0,0]$，仅 $+2.44\pm0.34\%$。对照 L0：random 选大 $\alpha$ $[10,5,5]$ 得 $+15.51\pm8.55\%$，shuffled $[10,5,10]$ 得 $+20.03\pm6.70\%$，negative $[0,0,0]$ 得 $+2.33\pm0.32\%$（$\alpha=0$ 的基线偏差）。
-
-| 位置 | train–val 余弦 | $\|\delta\|$ | per-sample 差分中位数 | collapse |
-|---|---|---|---|---|
-| L0 | $0.995\pm0.005$ | $15.00\pm1.32$ | $25.16\pm3.33$ | $1.67\pm0.07$ |
-| L2 | $0.993\pm0.005$ | $16.71\pm1.74$ | $32.10\pm3.56$ | $1.92\pm0.05$ |
-| L5 | $0.988\pm0.005$ | $18.30\pm1.71$ | $36.89\pm4.38$ | $2.01\pm0.05$ |
-| LN | $0.986\pm0.002$ | $1.64\pm0.10$ | $3.21\pm0.12$ | $1.96\pm0.13$ |
+**`hidden_abs` 跨拟合结果。** 各阶段 `within-fit` / `pooled-within` / `cross-fit` 与组内相关。
 
 ![Task-vector steering (hidden_abs)](../figures/fig_hidden_abs_taskvector.png)
 
-**混杂解读**：加性查询把 $b$ 置 0，查询可见特征只有 $(a,0,c)$，而 `target_y` 使用原始 $b$。对独立 $b\sim N(0,1)$，最优条件均值是 $E[y|a,c]=c+aE[b-|b|]=c-0.798a$（因为 $E|b|=\sqrt{2/\pi}\approx0.798$）；只用加性查询可见的 $a$ 即可把 MSE 最多降低 $0.798^2/E[(b-|b|)^2]=0.637/2\approx31.8\%$。steering 的 val 改善（L0–L5 约 $29\text{–}33\%$）恰好在此上限附近，且 random/shuffled 对照在大 $\alpha$ 下也能得到 $15\text{–}20\%$ 改善，说明它们同样在把预测推向 $c-0.798a$。因此这些大幅改善**不能**解读为恢复了样本特异的隐藏中间量 $a(b-|b|)$。
+**`hidden_abs` Task Vector steering。** 验证集大幅改善与条件均值捷径的对照。
 
-### 3.3 隐藏/抵消中间量（quad 版）：$y=(ab)(ab+1)+c$
-
-令 $m=ab$，$f=m(m+1)=m^2+m$，$y=f+c$。目标含四次项 $a^2b^2$，重尾，端到端测试 R² $0.97384\pm0.01798$、MSE $0.30854\pm0.27598$。
+`hidden_quad`（$y = (ab)(ab+1) + c$）含四次重尾项 $a^2b^2$，端到端测试集 $R^2$ 为 $0.97384\pm0.01798$，MSE 为 $0.30854\pm0.27598$，原始全二次基线对 $y$ 为 $0.562\pm0.078$。`fig_hidden_quad_stage.png` 与 `fig_hidden_quad_token.png` 显示，`E0` 上 $f$ 与 $y$ 均值受少数 LOOCV 外推 seed 拉高而方差较大，中位数（$0.298$ 与 $0.409$）更稳健；`FD1` 上 $f/y/ab$ 分别为 $0.848/0.866/0.552$，`FD2` 后 $ab$ 升至 $0.886\text{–}0.984$；`CA1` 上 `FEAT_all`（$0.955$）高于 `CLS_all`（$0.719$），`CA2` 上 `CLS_all`（$0.972$）超过 `FEAT_all`（$0.938$）。
 
 ![Stage-level probes (hidden_quad)](../figures/fig_hidden_quad_stage.png)
 
-| 阶段 | $ab$ | $f=m(m+1)$ | $y$ |
-|---|---|---|---|
-| E0 | $-0.031\pm0.052$ | $0.213\pm0.466$（中位 $0.298$） | $0.313\pm0.381$（中位 $0.409$） |
-| FD1 | $0.552\pm0.138$ | $0.848\pm0.073$ | $0.866\pm0.066$ |
-| FD2 | $0.886\pm0.050$ | $0.862\pm0.074$ | $0.877\pm0.069$ |
-| FD3 | $0.895\pm0.054$ | $0.874\pm0.073$ | $0.888\pm0.068$ |
-| CA1 | $0.957\pm0.017$ | $0.929\pm0.063$ | $0.937\pm0.056$ |
-| CA2 | $0.977\pm0.010$ | $0.960\pm0.035$ | $0.964\pm0.032$ |
-| L2 | $0.977\pm0.013$ | $0.963\pm0.033$ | $0.967\pm0.030$ |
-| L7 | $0.984\pm0.010$ | $0.967\pm0.037$ | $0.970\pm0.035$ |
-| LN | $0.964\pm0.022$ | $0.934\pm0.072$ | $0.941\pm0.068$ |
-
-`E0` 的 $f/y$ 均值高但方差很大（少数 seed 因 LOOCV 选到小 $\alpha$ 外推为负，最小值 $-1.71/-1.25$；中位数更稳健），且原始线性基线 $f$ 仅 $-0.015$、$y$ 仅 $0.105\pm0.042$，说明 `E0` 的 $f/y$ 信号主要来自局部原始信息经非线性读出，而非稳定线性表示。`FD1` 已出现 $f/y$ 强信号（$0.848/0.866$，$ab$ $0.552$），`FD2–FD3` 的 $ab$ 略高于 $f/y$；`CA`/ICL 阶段 $ab$ $0.96\text{–}0.98$、$y$ $0.95\text{–}0.97$。原始全二次基线：`ab` $1.000$、$f$ $0.502\pm0.098$、$y$ $0.562\pm0.078$——四次项 $a^2b^2$ 无法被输入二次多项式覆盖，但模型仍以 0.974 R² 拟合。
+**`hidden_quad` 阶段探针。** 重尾四次目标下 $f$、$ab$、$y$ 与输入分量的阶段读出。
 
 ![Token-level probes (hidden_quad)](../figures/fig_hidden_quad_token.png)
 
-Token 级：`FD1` 的 $ab$ 仍是 `col2`（$0.582$）$\gg$ `col1`（$0.147$），`col0/col3` $\approx0$；`FD2/FD3` 两者都高（`col1` $0.821/0.859$，`col2` $0.779/0.725$）。$y$ 在 `FD1` 已同时出现在 `col1/col2`（$0.678/0.707$），因为 $y=f+c$ 含 $c$；`E0` 各列 $y$ 仅 $0.24\text{–}0.39$，无稳定线性信号。`CA1` 的 `col0/col1` $ab$ 已高（$0.856/0.888$，`col0={a,c,fp}` 本身不含 $b$ 也因跨列混合读出 $ab$），`FEAT_all` $0.955\pm0.017$ 远高于 `CLS_all` $0.719\pm0.047$；到 `CA2` `CLS_all` 升至 $0.972\pm0.012$，`FEAT_all` $0.938\pm0.028$；`CA3` $0.958\pm0.015$。延续了特征→CLS 汇流，但 `CA1` 已不受 `{a,b}` 共现约束。
+**`hidden_quad` Token 级探针。** 特征 Token 与 CLS Token 的逐 Token 读出。
+
+`fig_hidden_quad_crossfit.png` 中跨拟合恢复较晚，`L2` 上 $ab$ 仅为 $0.648$，`L4` 升至 $0.866$，`L7` 达 $0.934$。`fig_hidden_quad_taskvector.png` 中验证集 MSE 改善达 $29.2\text{–}34.5\%$，测试集约 $+17\text{–}19\%$ 但 replicate 间离散度较大；当加性查询将 $b$ 置 $0$ 时，可见特征 $(a,0,c)$ 对应的条件期望为 $c+a^2$，理论 MSE 降幅上限为 $30\%$，与 steering 验证集改善幅度相近。
 
 ![Cross-fit (hidden_quad)](../figures/fig_hidden_quad_crossfit.png)
 
-跨拟合（$ab$ / $y$）：`FD1` raw cross-fit $-1.682$ / $0.562$（组内 $0.404$ / $0.849$，权重余弦 $0.493$ / $0.402$）；`FD2` $-0.989$ / $0.148$（组内 $0.619$ / $0.755$）；`FD3` $-32.74$ / $-110.8$（组内 $0.574$ / $0.728$）；`CA1` $-43.38$ / $-6.81$（组内 $0.604$ / $0.761$）；`CA2` $-1.361$ / $0.011$（组内 $0.759$ / $0.852$）；`CA3` $0.563$ / $0.627$；`L2` $0.648$ / $0.871$（组内 $0.904$ / $0.945$）；`L4` $0.866$ / $0.925$；`L7` $0.934$ / $0.958$；`LN` $0.904$ / $0.950$。恢复比 baseline/abs 晚，`L2` 的 $ab$ 仅 $0.648$；$y$ 的跨拟合迁移全程优于 $ab$（含线性可读的 $c$ 分量）；权重余弦 $0.18\text{–}0.49$。
-
-Task vector：校验 full test R² $0.998$，加性预测对 $c$ 的 MSE $0.000$，对 full target 的 MSE $6.552\pm2.458$（gap $6.555\pm2.457$）。mean-diff 几何：L0 余弦 $0.994$、$\|\delta\|=19.47$、collapse $1.81$；L2 $0.995/22.02/1.71$；L5 $0.994/27.40/1.58$；LN $0.982/1.21/2.40$。Steering：L0 val $\alpha=[1,1,1.5]$，val MSE $+34.54\pm5.77\%$，test $+18.50\pm10.89\%$，recovery $-1.489\pm1.978$（gap>0.2：$0.270\pm0.381$）；L2 val $+33.52\pm1.26\%$ / test $+18.84\pm15.65\%$；L5 val $+29.21\pm2.71\%$ / test $+17.37\pm13.13\%$；LN val $+0.30\%$ / test $+0.66\%$。L0 对照：random $\alpha=[0,10,10]$ 得 $+9.71\pm16.42\%$，shuffled $[5,5,10]$ 得 $+0.81\pm21.39\%$，negative $[0,0,0]$ 得 $+0.06\pm0.04\%$。L0 三次运行（按种子对 (42,43)、(43,44)、(44,45)）：种子对 (42,43) $+32.3/+7.3\%$，种子对 (43,44) $+30.3/+29.1\%$，种子对 (44,45) $+41.1/+19.1\%$——val 稳定但 test 方差大，且 test recovery 均值为负（逐样本比值在重尾 gap 下不稳定）。
+**`hidden_quad` 跨拟合结果。** 深层 ICL 阶段逐步恢复的跨拟合轨迹。
 
 ![Task-vector steering (hidden_quad)](../figures/fig_hidden_quad_taskvector.png)
 
-与 abs 版相同的混杂：加性查询可见 $(a,0,c)$，$E[y|a,c]=c+a^2E[b^2]+aE[b]=c+a^2$；目标 $y=c+a^2(b^2-1)+ab$ 的方差 $E[(a^2b^2+ab)^2]=E[a^4]E[b^4]+E[a^2]E[b^2]=9+1=10$，而仅用 $c+a^2$ 的残差期望 $E[(a^2(b^2-1)+ab)^2]=2E[a^4]+1=7$，因此理论 MSE 降幅为 $(10-7)/10=30\%$。steering 的 val 改善（29–35%）恰在此上限，且在种子对 (42,43) 那次运行中，解析最优 $c+a^2$ 在 val 改善 $+31.1\%$ 而 test 为 $-1.6\%$，说明 test 均值 $+18\%$ 高方差且无法与条件均值混杂分离。
+**`hidden_quad` Task Vector steering。** 验证集改善与 $c+a^2$ 条件均值上限的对照。
 
-### 3.4 上下文依赖系数：$y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$
+### 3.3 上下文依赖系数：$y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$
 
-每个 fit 的 $(\alpha,\beta)$ 固定但随 fit 变化；20 个探针 seed 的系数由独立 RNG 抽取。端到端测试 R² $0.99829\pm0.00146$，MSE $0.00522\pm0.00383$。
+在 `context_coeff` 中，端到端测试集 $R^2$ 为 $0.99829\pm0.00146$，MSE 为 $0.00522\pm0.00383$。`fig_context_coeff_stage.png` 与 `fig_context_coeff_token.png` 表明，单 seed 内部 `ab` 与 `alpha_ab` 的探针分数一致，因为 $\alpha$ 在同一 fit 内为常数；`FD1` 上 $ab$ 集中在 `col2`（$0.595$），`CA1` 上 `FEAT_all`（$0.940$）高于 `CLS_all`（$0.817$），`CA2` 上 `CLS_all`（$0.975$）反超 `FEAT_all`（$0.936$）。
 
 ![Stage-level probes (context_coeff)](../figures/fig_context_coeff_stage.png)
 
-| 阶段 | $ab$ | $\alpha ab$ | $y$ |
-|---|---|---|---|
-| E0 | $-0.031\pm0.052$ | $-0.031\pm0.052$ | $0.320\pm0.184$ |
-| FD1 | $0.589\pm0.082$ | $0.589\pm0.082$ | $0.731\pm0.071$ |
-| FD2 | $0.868\pm0.034$ | $0.868\pm0.034$ | $0.914\pm0.027$ |
-| FD3 | $0.875\pm0.044$ | $0.875\pm0.044$ | $0.921\pm0.026$ |
-| CA1 | $0.943\pm0.045$ | $0.943\pm0.045$ | $0.964\pm0.025$ |
-| CA2 | $0.977\pm0.010$ | $0.977\pm0.010$ | $0.985\pm0.007$ |
-| L2 | $0.995\pm0.003$ | $0.995\pm0.003$ | $0.997\pm0.002$ |
-| L7 | $0.996\pm0.002$ | $0.996\pm0.002$ | $0.998\pm0.002$ |
-| LN | $0.988\pm0.008$ | $0.988\pm0.008$ | $0.993\pm0.006$ |
-
-$c$ 始终线性可读（约 1.0）；原始线性基线 `ab`/`alpha_ab` $-0.010$、`y` $0.330\pm0.170$（来自 $\beta c$），全二次项全为 1.000。注意同一 fit 内 $\alpha$ 是常数，线性探针可把 $\alpha ab$ 与 $ab$ 互相缩放，故单 seed 层面两列数值完全相同，单看此表不能回答“系数在哪里乘上”。
+**`context_coeff` 阶段探针。** `ab`、`alpha_ab`、`y` 与输入分量的阶段读出。
 
 ![Token-level probes (context_coeff)](../figures/fig_context_coeff_token.png)
 
-Token 级：`E0` 的 $y$ 只在含 $c$ 的 `col0/col1/col3` 约 $0.31$，`col2={a,b,fp}` 不含 $c$ 为 $-0.008$，精确对应线性基线 $0.33$；`ab` 全列为 0。`FD1` 的 $ab$ 集中在 `col2` $0.595$ 远高于 `col1` $0.086$；`FD2/FD3` `col1/col2` 都高（$0.792/0.815$、$0.829/0.788$），$y$ 在含 $c$ 的 `col1` 更高（$0.869/0.894$），`col2` 约 $0.50$。`CA1` 的 `col0/col1` $ab$ 达 $0.853/0.857$，CLS 单 token $0.508\text{–}0.663$；`FEAT_all` $0.940\pm0.041$ > `CLS_all` $0.817\pm0.048$；到 `CA2` `CLS_all` $0.975\pm0.007$ vs `FEAT_all` $0.936\pm0.040$，完成汇流。
+**`context_coeff` Token 级探针。** 特征 Token 与 CLS Token 上的逐 Token 读出。
+
+`fig_context_coeff_crossfit.png` 揭示了子空间差异：`L2` 上裸 $ab$ 的跨拟合 $R^2$ 仅为 $0.454$，而实际乘上系数的 $\alpha ab$ 为 $0.785$、最终输出 $y$ 为 $0.856$（至 `L7` 分别为 $0.684/0.893/0.923$），说明跨上下文拟合中按 $\alpha$ 缩放的输出贡献与输出子空间迁移性更强。`fig_context_coeff_taskvector.png` 中加性查询 $b=0$ 时 $E[y|a,0,c]=\beta c$，加性 baseline 已覆盖可见的 $c$ 分量，没有额外的条件均值捷径；验证集上 `L0/L2/L5` 均选出 $\alpha=0$，测试集变化约 $-0.24\%$，位于噪声底内。
 
 ![Cross-fit (context_coeff)](../figures/fig_context_coeff_crossfit.png)
 
-20 个 fit 的系数分布：$\alpha$ 均值 $0.711$、std $0.979$（范围 $-1.585\text{–}1.705$，16 正 4 负），$|\alpha|$ 均值 $1.164$；$\beta$ 均值 $0.208$、std $1.042$（范围 $-1.541\text{–}1.555$，13 正）。跨拟合的关键结果如下（within / pooled / cross / 组内 $\mathrm{corr}^2$ / 权重余弦）：
-
-| 阶段 | 目标 | within | pooled | cross | 组内 $\mathrm{corr}^2$ | 权重余弦 |
-|---|---|---|---|---|---|---|
-| FD1 | ab | 0.589 | 0.479 | $-2.084$ | 0.396 | 0.461 |
-| FD1 | y | 0.773 | 0.521 | $-0.205$ | 0.474 | 0.150 |
-| FD3 | ab | 0.850 | 0.315 | $-73.9$ | 0.234 | 0.111 |
-| CA1 | ab | 0.943 | 0.757 | $-180.9$ | 0.277 | 0.170 |
-| CA2 | ab | 0.975 | 0.949 | $-9.682$ | 0.575 | 0.229 |
-| CA3 | ab | 0.968 | 0.881 | $-0.840$ | 0.573 | 0.165 |
-| L2 | ab | 0.995 | 0.920 | **0.454** | 0.685 | 0.074 |
-| L2 | $\alpha ab$ | 0.995 | 0.976 | **0.785** | 0.921 | 0.226 |
-| L2 | y | 0.997 | 0.987 | **0.856** | 0.968 | 0.226 |
-| L4 | ab / $\alpha ab$ / y | 0.994 / 0.994 / 0.997 | 0.887 / 0.978 / 0.987 | 0.532 / 0.866 / 0.905 | 0.644 / 0.953 / 0.979 | 0.081 / 0.249 / 0.256 |
-| L7 | ab / $\alpha ab$ / y | 0.997 / 0.997 / 0.998 | 0.920 / 0.982 / 0.988 | 0.684 / 0.893 / 0.923 | 0.720 / 0.959 / 0.983 | 0.086 / 0.240 / 0.259 |
-| LN | ab / $\alpha ab$ / y | 0.990 / 0.990 / 0.995 | 0.795 / 0.962 / 0.979 | 0.440 / 0.890 / 0.931 | 0.643 / 0.944 / 0.981 | 0.089 / 0.305 / 0.328 |
-
-这说明：**裸 $ab$ 的读出方向依赖上下文系数**——单个 fit 内探针 $R^2\approx0.995$，但把探针迁移到另一个 $\alpha$ 的 fit 时 raw cross-fit 仅 $0.454$（L2）；相反，实际输出贡献 $\alpha ab$（$0.785$）与最终 $y$（$0.856$）的可迁移性明显更高，到 L7 为 $0.684/0.893/0.923$。即不同上下文下模型形成的是按 $\alpha$ 缩放的输出子空间，共享的“裸 $ab$ 子空间”较弱；这直接连接了跨拟合现象与上下文系数机制（权重余弦仍不能作判据）。
-
-Task vector：校验 full test R² $1.000$，加性预测对控制目标的 MSE $0.001\pm0.001$，对 full target 的 MSE $2.022\pm1.219$（gap $2.018\pm1.214$）。几何量：L0 余弦 $0.988$、$\|\delta\|=16.63$、`psm_med=34.82`、collapse $2.10$；L2 $0.989/18.85/38.31/2.04$；L5 $0.980/21.75/51.55/2.41$；LN $0.898/0.85/4.71/5.86$。Steering：L0/L2/L5 val 选出 $\alpha=[0,0,0]$，val MSE 改善 $+0.008\pm0.134\%$，test $-0.242\pm0.425\%$，recovery $0.202\pm0.360$（gap>0.2：$-0.003\pm0.004$）；LN val $\alpha=[0,1,2]$，val $+0.207\pm0.339\%$，test $-0.486\pm0.285\%$，recovery $0.052\pm0.088$。L0 对照：random $[3,0,3]$ $-0.072\pm0.640\%$、shuffled $[5,3,3]$ $-0.361\pm0.727\%$、negative $[0.5,0.1,0.2]$ $-0.108\pm0.554\%$；LN 对照 random $-0.645\pm0.627\%$、shuffled $-0.401\pm0.763\%$、negative $-0.192\pm0.590\%$。无加性条件均值捷径（$E[y|a,0,c]=\beta c=\text{baseline}$），steering 无任何可泛化改善。
+**`context_coeff` 跨拟合结果。** 裸 `ab`、`alpha_ab` 与 `y` 的跨拟合迁移差异。
 
 ![Task-vector steering (context_coeff)](../figures/fig_context_coeff_taskvector.png)
 
-### 3.5 多步级联：$u=ab,\ v=u+c,\ y=vd$
+**`context_coeff` Task Vector steering。** 验证集选择 $\alpha=0$，测试集变化位于噪声底内。
 
-$y$ 对 $(a,b,c,d)$ 是三次函数；端到端测试 R² $0.98440\pm0.00730$，MSE $0.03176\pm0.01523$。原始输入基线：$u$ 线性 $-0.009$ / 二次 $1.000$；$v$ 线性 $0.490\pm0.047$ / 二次 $1.000$；$y$ 线性 $-0.011$ / 二次 $0.488\pm0.094$（二次项只能覆盖 $cd$ 子项，故约 0.49）。
+### 3.4 多步级联与噪声重排：`cascade` 与 `noise`
+
+`cascade`（$u=ab,\ v=u+c,\ y=vd$）的端到端测试集 $R^2$ 为 $0.98440\pm0.00730$，MSE 为 $0.03176\pm0.01523$。结合 `fig_cascade_stage.png` 与 `fig_cascade_token.png`，`E0/FD1` 上 $v$ 的读出约 $0.46\text{–}0.483$，接近只用 $c$ 的线性基线（$0.490$）；$u$ 到 `FD2` 才升至 $0.411$（主要集中在 `col2={a,b,d}`）；`CA1–CA3` 阶段 $u$ 与 $v$ 均已较高（$0.885\text{–}0.979$），但 $y$ 一直停留在 $\approx 0.50$ 附近（与原始二次基线的 $cd$ 子项 $0.488$ 接近），直到 `L1/L2` 才跃升至 $0.839/0.945$。
 
 ![Stage-level probes (cascade)](../figures/fig_cascade_stage.png)
 
-| 阶段 | $u=ab$ | $v=u+c$ | $y=vd$ |
-|---|---|---|---|
-| E0 | $-0.080\pm0.358$（中位 $-0.008$） | $0.460\pm0.124$ | $-0.018\pm0.013$ |
-| FD1 | $-0.019\pm0.130$ | $0.483\pm0.071$ | $-0.018\pm0.017$ |
-| FD2 | $0.411\pm0.156$ | $0.704\pm0.081$ | $0.467\pm0.099$ |
-| FD3 | $0.293\pm0.186$ | $0.636\pm0.114$ | $0.467\pm0.100$ |
-| CA1 | $0.933\pm0.027$ | $0.966\pm0.016$ | $0.499\pm0.049$ |
-| CA2 | $0.953\pm0.012$ | $0.976\pm0.010$ | $0.535\pm0.034$ |
-| CA3 | $0.885\pm0.033$ | $0.943\pm0.022$ | $0.502\pm0.035$ |
-| L1 | $0.903\pm0.032$ | $0.951\pm0.018$ | $0.839\pm0.035$ |
-| L2 | $0.916\pm0.030$ | $0.958\pm0.016$ | $0.945\pm0.017$ |
-| L7 | $0.956\pm0.012$ | $0.978\pm0.007$ | $0.973\pm0.008$ |
-| LN | $0.887\pm0.024$ | $0.940\pm0.014$ | $0.961\pm0.010$ |
-
-要点：`E0/FD1` 的 $v$ 约 $0.46\text{–}0.48$ 恰好等于只用 $c$ 的线性基线 $0.490$，不是 $u+c$ 已形成；`FD2` 起 $u$ 与 $v$ 同时出现（$0.411/0.704$）；`CA1/CA2` $u/v$ 高（$0.933/0.966$、$0.953/0.976$），但 $y$ 一直停在约 $0.50$，与原始二次基线 $cd$ 子项 $0.488$ 吻合，说明 `CA` 阶段只稳定暴露了 $cd$ 方向而尚未能线性读出完整三步乘积；`L1/L2` 时 $y$ 跳升到 $0.839/0.945$，与 $u/v$ 的跨拟合恢复顺序不同（$u$ 恢复晚于 $v$、$y$ 最晚，见下）。
+**`cascade` 阶段探针。** $u$、$v$、$y$ 与输入分量的阶段读出。
 
 ![Token-level probes (cascade)](../figures/fig_cascade_token.png)
 
-修正后的 Token 语义为 `col0=b+c+d`、`col1=a+c+fp`、`col2=a+b+d`、`col3=b+c+fp`、`col4=a+d+fp`。`E0` 的 $v$ 信号只在含 $c$ 的 `col0/col1/col3`（$0.488/0.474/0.482$），不含 $c$ 的 `col2/col4` 为 $0$；`FD1` 同样只在 `col0/col1/col3` 约 $0.46\text{–}0.49$，`u` 仅 `col2={a,b,d}` 有 $0.121$。`FD2` 起 `u` 只出现在 `col2`（$0.396$），而 $v$ 在 `col2` 为 $0.143$、在含 $c$ 的三个 Token 为 $0.45\text{–}0.49$；$y$ 在 `col0={b,c,d}` 为 $0.416$（因为 $cd$ 可由该 Token 内线性/二次局部读取），在 `col2` 仅 $0.061$。`CA1` 出现跨列聚合：`col1`（`a+c+fp`，不含 $b$ 与 $d$）$u$ 达 $0.875$，`col2` $0.706$，CLS 仅 $0.000\text{–}0.050$；`FEAT_all` $0.933\pm0.027$ $\gg$ `CLS_all` $0.041\pm0.063$；`CA2` `CLS_all` $0.947\pm0.012$ vs `FEAT_all` $0.903\pm0.030$，$u$ 在 CLS 上 $0.047\text{–}0.759$（CLS2 最高），$v$ 在 CLS 上 $0.519\text{–}0.875$，$y$ 仍仅 $0.376\text{–}0.457$；`CA3` CLS 上 $u$ $0.080\text{–}0.385$、$v$ $0.541\text{–}0.690$、$y$ $0.439\text{–}0.474$。`y` 的完整三步交互 $abd+cd$ 直到 ICL 层（L1/L2）才在线性探针中跃升。
+**`cascade` Token 级探针。** 特征 Token 与 CLS Token 的逐 Token 读出。
+
+`fig_cascade_crossfit.png` 显示跨拟合恢复顺序为 $v$ 早于 $u$、$u$ 早于 $y$（`L2` 时三者原始 `cross-fit` 分别为 $0.499$、$-0.006$、$0.779$，`L7` 达 $0.911$、$0.838$、$0.947$）。`fig_cascade_taskvector.png` 中 $b=0$ 时 baseline 退化为 $y=cd$，加性 baseline 已包含全部可见分量，没有额外的条件均值捷径；验证集选出 $\alpha=0$，测试集改善约 $-0.16\%$。
 
 ![Cross-fit (cascade)](../figures/fig_cascade_crossfit.png)
 
-跨拟合关键行（within / pooled / cross / 组内 $\mathrm{corr}^2$ / 权重余弦）：
-
-| 阶段 | 目标 | within | pooled | cross | 组内 $\mathrm{corr}^2$ | 权重余弦 |
-|---|---|---|---|---|---|---|
-| FD2 | u / v / y | 0.402 / 0.701 / 0.476 | 0.100 / 0.549 / 0.453 | $-1.914$ / $-0.415$ / 0.193 | 0.047 / 0.458 / 0.382 | 0.191 / 0.191 / 0.122 |
-| FD3 | u / v / y | 0.313 / 0.656 / 0.467 | 0.023 / 0.511 / 0.448 | $-66.2$ / $-31.6$ / $-117.4$ | 0.015 / 0.455 / 0.339 | 0.118 / 0.119 / 0.123 |
-| CA1 | u / v / y | 0.944 / 0.972 / 0.503 | 0.614 / 0.807 / 0.493 | $-270.0$ / $-133.3$ / $-23.4$ | 0.212 / 0.458 / 0.333 | 0.134 / 0.137 / 0.117 |
-| CA2 | u / v / y | 0.958 / 0.979 / 0.567 | 0.902 / 0.951 / 0.575 | $-4.235$ / $-1.518$ / $-13.59$ | 0.510 / 0.693 / 0.300 | 0.160 / 0.157 / 0.145 |
-| CA3 | u / v / y | 0.897 / 0.949 / 0.531 | 0.734 / 0.867 / 0.533 | $-1.196$ / $-0.091$ / $-0.092$ | 0.416 / 0.642 / 0.389 | 0.227 / 0.229 / 0.114 |
-| L2 | u / v / y | 0.920 / 0.960 / 0.937 | 0.772 / 0.886 / 0.904 | $-0.006$ / 0.499 / 0.779 | 0.613 / 0.805 / 0.853 | 0.165 / 0.166 / 0.178 |
-| L4 | u / v / y | 0.897 / 0.948 / 0.937 | 0.786 / 0.892 / 0.921 | 0.608 / 0.808 / 0.876 | 0.678 / 0.836 / 0.895 | 0.190 / 0.195 / 0.223 |
-| L7 | u / v / y | 0.958 / 0.979 / 0.976 | 0.911 / 0.954 / 0.969 | 0.838 / 0.911 / 0.947 | 0.863 / 0.928 / 0.962 | 0.186 / 0.174 / 0.261 |
-| LN | u / v / y | 0.894 / 0.943 / 0.961 | 0.820 / 0.901 / 0.960 | 0.749 / 0.854 / 0.947 | 0.770 / 0.873 / 0.958 | 0.220 / 0.208 / 0.378 |
-
-跨拟合恢复顺序为 $v$ 早于 $u$、$u$ 早于 $y$：`L2` 时 $v$ $0.499$、$u$ $-0.006$、$y$ $0.779$（组内 $0.805/0.613/0.853$），`L7` 达 $0.911/0.838/0.947$。早期 $v$ 的组内一致性始终高于 $u$，与“$v$ 的线性可读部分主要是 $c$”一致；完整的 $u$ 与 $y$ 子空间要到 ICL 才跨拟合稳定。
-
-Task vector：校验 full test R² $0.997\pm0.001$，加性预测对控制目标的 MSE $0.003\pm0.003$，对 full target 的 MSE $1.115\pm0.572$（gap $1.107\pm0.552$）。几何量：L0 余弦 $0.991$、$\|\delta\|=8.33$、`psm_med=26.81`、collapse $3.21$；L2 $0.991/10.18/29.81/2.92$；L5 $0.981/11.86/35.00/2.94$；LN $0.928/0.70/3.19/4.58$。Steering：L0/L2/L5 val 选出 $\alpha=[0,0,0]$，val MSE 改善 $-0.097\pm0.967\%$，test $-0.155\pm1.695\%$，recovery $0.434\pm1.492$（gap>0.2：$0.000\pm0.008$）；LN val $\alpha=[1.5,1,0]$，val $+0.270\pm1.153\%$，test $+0.257\pm3.145\%$，recovery $0.156\pm1.240$。L0 对照：random $[0,0,2]$ $-0.420\pm2.087\%$、shuffled $[0,3,0]$ $-0.220\pm1.708\%$、negative $[2,1,0.5]$ $-2.719\pm3.982\%$；LN 对照 random $-0.028\pm1.725\%$、shuffled $-1.028\pm2.158\%$、negative $-0.377\pm2.004\%$。加性查询 $b=0$ 时 $v=c$、$y=cd$ 恰为 baseline，无条件均值捷径，steering 无收益；collapse 比 $2.9\text{–}4.6$ 高于 hidden 系列，但仅表示逐样本激活差远大于 mean-diff 方向。
+**`cascade` 跨拟合结果。** $v \to u \to y$ 的跨拟合恢复顺序。
 
 ![Task-vector steering (cascade)](../figures/fig_cascade_taskvector.png)
 
-### 3.6 含噪声/冗余特征与特征重排不变性：$y=ab+c+0\cdot n_1+0\cdot n_2$
+**`cascade` Task Vector steering。** 验证集选出 $\alpha=0$，测试集改善位于噪声底内。
 
-端到端预测原序 R² $0.99863\pm0.00063$、MSE $0.00272\pm0.00120$；重排 $[3,1,4,0,2]$ 后 R² $0.99817\pm0.00066$、MSE $0.00364\pm0.00133$，与无噪声 `ab+c` 的 $0.99865$ 基本一致。原始线性基线 `ab` $-0.006\pm0.014$、`y` $0.482\pm0.043$（全部来自 $c$），全二次均为 1.000。
+`noise`（$y=ab+c+0\cdot n_1+0\cdot n_2$）原序端到端测试集 $R^2$ 为 $0.99863\pm0.00063$，列重排 `[3,1,4,0,2]` 后为 $0.99817\pm0.00066$。对比 `fig_noise_stage.png`、`fig_noise_stage_permuted.png`、`fig_noise_token.png` 与 `fig_noise_token_permuted.png`，零系数特征 $n_1,n_2$ 在 `E0–L7` 的线性可读性接近 $1.000$（`L8/LN` 轻微降至 $0.977\text{–}0.996$），未被线性过滤；同时 `FD` 阶段仍只在 `{a,b}` 共现 Token 上形成 $ab$ 信号。原序下 `FD1` 整层 $ab$ 为 $0.002$（仅 `col3={a,b,n2}` 为 $0.137$），`FD2` 升至 $0.871$；重排后 `FD1` 整层升至 $0.561$（`col1={a,b,n2}` 为 $0.555$，`col4={a,b,fp}` 为 $0.607$），而 `L2` 之后两排列重新收敛（$0.992$ 与 $0.988$）。
 
 ![Stage-level probes (noise)](../figures/fig_noise_stage.png)
 
-| 阶段 | $ab$ 原序 | $ab$ 重排 | $y$ 原序 | $y$ 重排 | `shuffled` 原序 |
-|---|---|---|---|---|---|
-| E0 | $-0.026\pm0.062$ | $-0.009\pm0.019$ | $0.463\pm0.047$ | $0.466\pm0.042$ | $-0.017\pm0.012$ |
-| FD1 | $0.002\pm0.045$ | $0.561\pm0.081$ | $0.477\pm0.048$ | $0.773\pm0.051$ | $-0.018\pm0.013$ |
-| FD2 | $0.871\pm0.043$ | $0.820\pm0.048$ | $0.933\pm0.025$ | $0.907\pm0.027$ | $-0.016\pm0.012$ |
-| FD3 | $0.886\pm0.041$ | $0.792\pm0.054$ | $0.941\pm0.026$ | $0.892\pm0.032$ | $-0.015\pm0.011$ |
-| CA1 | $0.947\pm0.027$ | $0.940\pm0.018$ | $0.972\pm0.016$ | $0.969\pm0.010$ | $-0.019\pm0.013$ |
-| CA2 | $0.960\pm0.017$ | $0.953\pm0.015$ | $0.979\pm0.009$ | $0.975\pm0.010$ | $-0.016\pm0.011$ |
-| CA3 / L0 | $0.969\pm0.011$ | $0.920\pm0.023$ | $0.984\pm0.006$ | $0.958\pm0.013$ | $-0.010\pm0.008$ |
-| L1 | $0.987\pm0.007$ | $0.977\pm0.010$ | $0.993\pm0.004$ | $0.988\pm0.006$ | $-0.011\pm0.009$ |
-| L2 | $0.992\pm0.004$ | $0.988\pm0.006$ | $0.996\pm0.002$ | $0.994\pm0.003$ | $-0.012\pm0.009$ |
-| L7 | $0.994\pm0.004$ | $0.993\pm0.005$ | $0.997\pm0.002$ | $0.996\pm0.003$ | $-0.012\pm0.008$ |
-| LN | $0.985\pm0.012$ | $0.984\pm0.013$ | $0.992\pm0.007$ | $0.992\pm0.007$ | $-0.011\pm0.009$ |
-
-辅助目标 $n_1,n_2,c$（以及 $a,b$）的线性可读性从 `E0` 到 `L7` 恒为 1.000（`L8/LN` 才轻微下降至 $0.977\text{–}0.996$）：**在线性可解码性意义上噪声特征未被过滤或丢弃**。但 FD 阶段仍选择性只对 `{a,b}` 共现 Token 形成 $ab$ 信号：原序 `FD1` 阶段级 $ab$ 仅 $0.002$（远低于 `ab+c` 的 $0.596$），由 Token 表可见仅 `col3={a,b,n2}` 为 $0.137$；`FD2/FD3` 才升至 $0.871/0.886$ 并在 `CA/L` 追平基线（`CA2` $0.960$、`L2` $0.992$、`L7` $0.994$）。重排后 `FD1` 即达 $0.561$，因为重排有两个 `{a,b}` 共现 Token（`col1={a,b,n2}` $0.555$、`col4={a,b,fp}` $0.607$）且都强。
+**`noise` 阶段探针（原序）。** 零系数特征与 $ab$、$y$ 在全部阶段上的线性读出。
 
 ![Stage-level probes (noise, permuted input columns)](../figures/fig_noise_stage_permuted.png)
 
+**`noise` 阶段探针（列重排）。** 输入列重排 `[3,1,4,0,2]` 后的阶段读出。
+
 ![Token-level probes (noise)](../figures/fig_noise_token.png)
 
-原序 Token 细节：`E0` 的 $y$ 在含 $c$ 的 `col1` $0.474$、`col2` $0.474$、`col5` $0.466$，其余 $\approx0$；`FD1` $ab$ 仅 `col3` $0.137\pm0.122$（其余 $\le0$），`y` 在含 $c$ 的三个 Token 约 $0.45\text{–}0.48$、`col3` $0.029$；`FD2/FD3` `col3` $ab$ $0.898/0.912$，$y$ `col3` $0.424/0.422$，含 $c$ Token $y$ 约 $0.46\text{–}0.48$；`CA1` CLS $ab$ $0.558\text{–}0.629$、feature Token `col0/1/2/3/4/5` $ab$ 依次 $0.567/0.655/0.566/0.908/0.458/0.822$（不含 $a$ 或 $b$ 的 `col2={c,n2,fp}` 也有 $0.566$，说明聚合已跨列扩散），`FEAT_all` $0.938\pm0.032$ vs `CLS_all` $0.763\pm0.035$；`CA2` CLS $ab$ $0.733\text{–}0.840$，feature Token $0.514/0.699/0.518/0.924/0.394/0.780$，`CLS_all` $0.952\pm0.018$ vs `FEAT_all` $0.941\pm0.023$；`CA3` CLS $0.859\text{–}0.906$，`CLS_all` $0.969\pm0.011$。
+**`noise` Token 级探针（原序）。** 原序列序下各 Token 的逐 Token 读出。
 
 ![Token-level probes (noise, permuted input columns)](../figures/fig_noise_token_permuted.png)
 
-重排 Token 细节：`FD1–FD3` 的 $ab$ 只在同时含 `{a,b}` 的 `col1`（$0.555/0.794/0.778$）与 `col4`（$0.607/0.756/0.722$），其余 $\le0$；含 $c$ 的 `col0/col2/col3` 仅在 $y$ 上约 $0.44\text{–}0.48$。`CA1` CLS $ab$ 仅 $0.086\text{–}0.324$（`CLS_all` $0.571\pm0.054$），feature Token `col0/1/2/3/4/5` $ab$ $0.834/0.720/-0.013/0.810/0.682/0.164$（`FEAT_all` $0.935\pm0.020$）；`CA2` CLS $ab$ $0.264\text{–}0.741$（`CLS_all` $0.948\pm0.015$，`FEAT_all` $0.910\pm0.025$）；`CA3` CLS $ab$ $0.422\text{–}0.596$（`CLS_all` $0.920\pm0.023$）。重排中不含 $c$ 的 `col5={n1,n2,fp}` 的 $y$ 也从 $0$ 升到 `CA1/2` 的 $0.573/0.657$，显示聚合后的跨列混合。
+**`noise` Token 级探针（列重排）。** 列重排后的逐 Token 读出与 `{a,b}` 共现定位。
 
-**不变性结论分层**：端到端预测几乎不变；ICL 中后期（`L1` 起）轨迹收敛（`L2` 原序/重排 $ab$ $0.992/0.988$，`L7` $0.994/0.993$）；但早期 FD 轨迹与 `CA3/L0` 依赖列排列（`FD1` $0.002$ vs $0.561$；`CA3` $0.969$ vs $0.920$）。尤其同样的原始集合 `{a,b,n2}` 在原序 `col3` 的 `FD1` 读出仅 $0.137$，在重排 `col1` 却达 $0.555$，两者相差约 4 倍且远超 std；只测一个置换，不能区分 token 索引位置、fp 槽位或内部 shuffle 随机状态的原因。
+`fig_noise_crossfit.png` 与 `fig_noise_taskvector.png` 显示，跨拟合轨迹与基线相近（`L2` $ab$ 为 $0.958$）；steering 验证集选出 $\alpha$ 为 $0$ 或 $0.2$，测试集平均 $+0.301\%$，在 $\alpha=0$ 时各 replicate 本身约有 $\pm 0.9\%$ 波动，落在约 $\pm 1\%$ 噪声底内。
 
 ![Cross-fit (noise)](../figures/fig_noise_crossfit.png)
 
-原序跨拟合（$ab$ / $y$）：`FD1` cross-fit $-0.395$ / $0.332$（组内 $0.060$ / $0.511$）；`FD2` $0.232$ / $0.612$（组内 $0.737$ / $0.867$）；`FD3` $-32.64$ / $-16.38$（组内 $0.666$ / $0.825$）；`CA1` $-15.52$ / $-6.99$（组内 $0.653$ / $0.812$）；`CA2` $-2.027$ / $-0.508$（组内 $0.723$ / $0.849$）；`CA3` $0.733$ / $0.864$（组内 $0.900$ / $0.949$）；`L2` $0.958$ / $0.976$（组内 $0.979$ / $0.991$）；`L4` $0.975$ / $0.988$；`L7` $0.987$ / $0.991$；`LN` $0.976$ / $0.988$。与基线 `ab+c` 基本同形（`L2` $ab$ $0.958$ vs $0.957$），权重余弦 $0.04\text{–}0.36$；FD2 恰好为正但 FD3/CA1 又深负，不宜推断噪声版显著更早恢复。
-
-Task vector：校验 full test R² $0.999$，加性预测对控制目标的 MSE $0.000$，对 full target 的 MSE $0.963\pm0.169$（gap $0.966\pm0.175$）。几何量：L0 余弦 $0.990$、$\|\delta\|=12.03$、`psm_med=29.91`、collapse $2.49$；L2 $0.992/14.88/33.51/2.25$；L5 $0.985/18.53/44.54/2.41$；LN $0.917/0.82/4.51/5.55$。Steering：L0 val $\alpha=[0,0.2,0]$，val MSE $-0.258\pm0.450\%$，test $+0.301\pm1.019\%$，recovery $0.080\pm0.140$（gap>0.2：$-0.000\pm0.001$）；L2 $[0,0.2,0.1]$，val $-0.238\%$/test $+0.224\%$；L5 $[0,0.2,0]$，val $-0.243\%$/test $+0.294\%$；LN $[0,0.5,0.5]$，val $-0.236\%$/test $+0.116\%$。L0 对照：random $[1,0,0]$ $+0.716\pm1.767\%$、shuffled $[0,0,5]$ $+0.168\pm0.921\%$、negative $[0.5,0,0.2]$ $-0.400\pm0.769\%$。L0 三次运行（按种子对 (42,43)、(43,44)、(44,45)）：种子对 (42,43) $\alpha=0$ val $-0.35\%$/test $+0.95\%$；种子对 (43,44) $\alpha=0.2$ val $+0.23\%$/test $+0.83\%$；种子对 (44,45) $\alpha=0$ val $-0.66\%$/test $-0.87\%$。其中种子对 (42,43) 与 (44,45) 两次在 $\alpha=0$ 时 test MSE 仍有约 $\pm0.9\%$ 差异，说明 256 行 test 的该指标有约 1% 数值/采样噪声底，平均 $+0.3\%$ 不可区分于零；本公式加性查询 $E[y|a,0,c]=c=\text{baseline}$，无捷径，结论与其它无捷径公式一致。
+**`noise` 跨拟合结果。** 跨拟合轨迹与基线相近。
 
 ![Task-vector steering (noise)](../figures/fig_noise_taskvector.png)
 
-### 3.7 跨公式综合比较
+**`noise` Task Vector steering。** 验证集多选出 $\alpha=0$ 或 $0.2$，测试集变化位于噪声底内。
 
-| 公式 | $C$ | 端到端 R² | $ab$ (或 $u$) FD1/FD2 | $ab$ CA2 / L2 | L2 跨拟合 $ab$ / $y$ | Task vector val $\alpha$ 与 test 改善 | 加性条件均值捷径 |
-|---|---|---|---|---|---|---|---|
-| `ab+c` | 4 | $0.99865$ | 0.596 / 0.839 | 0.971 / 0.993 | 0.957 / — | L0/L2 $\alpha$ 0.2，test $+0.12\%$ | 无（$E[y\|a,0,c]=c$） |
-| `hidden_abs` | 4 | $0.99755$ | 0.658 / 0.823 | 0.980 / 0.984 | 0.874 / 0.964 | L0 $\alpha$ 1.5–2，val $\approx+33\%$，test $+19\text{–}29\%$ | 有：$c-0.798a$，上限 $\approx31.8\%$ |
-| `hidden_quad` | 4 | $0.97384$ | 0.552 / 0.886 | 0.977 / 0.977 | 0.648 / 0.871 | L0 $\alpha$ 1–1.5，val $+29\text{–}35\%$，test $+17\text{–}19\%$ | 有：$c+a^2$，上限 $30\%$ |
-| `context_coeff` | 4 | $0.99829$ | 0.589 / 0.868 | 0.977 / 0.995 | 裸 $ab$ 0.454；$\alpha ab$ 0.785；$y$ 0.856 | L0/L2/L5 $\alpha=0$，test $-0.24\%$ | 无（baseline $=\beta c$） |
-| `cascade` | 5 | $0.98440$ | $u$ $-0.019$ / 0.411；$v$ 0.483 / 0.704 | $u$ 0.953 / 0.916；$v$ 0.976 / 0.958 | $u$ $-0.006$，$v$ 0.499，$y$ 0.779 | L0/L2/L5 $\alpha=0$，test $-0.16\%$ | 无（baseline $=cd$） |
-| `noise` | 6 | $0.99863$（重排 0.99817） | 0.002 / 0.871（重排 0.561 / 0.820） | 0.960 / 0.992 | 0.958 / 0.976 | L0 $\alpha$ 0/0.2，test $+0.30\%$（噪声底内） | 无（baseline $=c$） |
-
-综合来看，六个任务之间有几条共同的规律：
-
-1. **`FD1` 能否读出 `ab`，取决于具体任务和 Token 分组方式。** 在没有噪声的 `C=4` 任务以及 abs、context 任务里，`FD1` 已经能读出较强的 `ab`（约 `0.55–0.66`）。但在原始列序的 `C=6` 噪声任务中，`FD1` 整层读数接近 0，只有 `{a,b,n2}` 这一个 Token 达到 `0.137`；把输入列重排后，读数又回到 `0.561`。在级联任务中，第一步乘积 `u` 要到 `FD2` 才出现，`FD1` 上读到的 `v` 主要反映的只是线性 `c`。因此，不能把“`FD1` 完成乘法”当作普遍结论。
-
-2. **Token 共现规律很稳健，但从 `CA1` 开始，跨列聚合会解除共现约束。** 在 `FD1–FD3` 阶段，`ab` 只在同时包含 `{a,b}` 的 Token 上为正（noise 重排后两个这样的 Token 都高，cascade 中只有 `col2={a,b,d}`）。从 `CA1` 开始，特征 Token 之间发生混合，例如 hidden_quad 的 `col0={a,c,fp}` 和 cascade 的 `col1={a,c,fp}` 都能读出 `ab`；同时信息从 `FEAT_all` 向 `CLS_all` 汇聚，到 `CA2` 时 CLS 的读数已经追平或超过特征 Token。
-
-3. **输出量线性可读并不等于计算已经完成。** 在级联任务中，`CA1–CA3` 期间 `y` 的线性读出一直停在 `0.50` 左右，正好等于原始二次基线中 `cd` 子项的水平；直到 `L1–L2` 才跳升到 `0.84/0.945`。hidden_abs 在 `E0` 上较高的 `f/y` 可读性来自本来就可线性读出的 `c` 和 `a`；hidden_quad 的 `E0` 均值被少数外推 seed 拉高，所以要看中位数；noise 的 `E0` 上 `y=0.463`，也正好对应线性 `c` 基线 `0.482`。
-
-4. **跨拟合结果提醒我们不能把单次拟合的高分当成稳定方向。** 在 context_coeff 中看得最清楚：`L2` 上裸 `ab` 的跨拟合迁移只有 `0.454`，而带系数的 $\alpha ab$ 为 `0.785`，最终 `y` 为 `0.856`。在所有任务里，`y` 的跨拟合表现通常好于 `ab`，因为 `y` 中包含线性可读的 `c` 或 `cd` 分量。级联任务的恢复顺序是先 `v`（主要包含 `c`），再 `u`，最后 `y`；hidden_quad 恢复得最晚（`L2` 时 `ab` 为 `0.648`，到 `L4` 之后才到 `0.866`）。另外，所有公式的 Ridge 权重余弦都偏低（约 `0.04–0.51`），因此不能用它来判断子空间是否不变。
-
-5. **Task vector（WCL Appendix G 协议）给出的最清晰信息是一条方法学警示。** 不同种子下均值差方向本身非常稳定（`L0–L5` 余弦 `0.98–0.995`），但只有带加性条件均值捷径的 hidden_abs 和 hidden_quad 在验证集上获得大幅 MSE 改善，而且随机对照方向在较大 $\alpha$ 下也能获得类似改善；另外四个没有捷径的任务在验证集上都选 $\alpha=0$ 或接近 0，测试集没有超出噪声底的收益。`LN` 注入在所有公式上几乎都没有效果。若要检验 hidden 系列是否真的恢复了因果计算，必须把对照基线换成条件均值（$c-0.798a$ / $c+a^2$），或者设计一个条件均值为零、不会泄漏隐藏信息的任务。
+| 公式 | C | 端到端 $R^2$ | $ab$ 或 $u$（FD1 / FD2） | $ab$（CA2 / L2） | L2 跨拟合（$ab$ / $y$） | Task Vector 表现 | 加性 $b=0$ 条件均值捷径 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ab_plus_c` | 4 | `0.99865` | `0.596 / 0.839` | `0.971 / 0.993` | `0.957 / —` | `L0/L2` $\alpha \approx 0.2$，test `+0.12%` | 无（$E[y\mid a,0,c]=c$） |
+| `hidden_abs` | 4 | `0.99755` | `0.658 / 0.823` | `0.980 / 0.984` | `0.874 / 0.964` | `L0` $\alpha=1.5\text{–}2$，val $\approx +33\%$，test `+19–29%` | 有：$c - 0.798a$（上限 $\approx 31.8\%$） |
+| `hidden_quad` | 4 | `0.97384` | `0.552 / 0.886` | `0.977 / 0.977` | `0.648 / 0.871` | `L0` $\alpha=1\text{–}1.5$，val `+29–35%`，test `+17–19%` | 有：$c + a^2$（上限 `30%`） |
+| `context_coeff` | 4 | `0.99829` | `0.589 / 0.868` | `0.977 / 0.995` | 裸 `ab` `0.454`；`αab` `0.785`；`y` `0.856` | `L0/L2/L5` $\alpha=0$，test `-0.24%` | 无（baseline $= \beta c$） |
+| `cascade` | 5 | `0.98440` | `u` `-0.019 / 0.411`；`v` `0.483 / 0.704` | `u` `0.953 / 0.916`；`v` `0.976 / 0.958` | `u` `-0.006`，`v` `0.499`，`y` `0.779` | `L0/L2/L5` $\alpha=0$，test `-0.16%` | 无（baseline $= cd$） |
+| `noise` | 6 | `0.99863`（重排 `0.99817`） | `0.002 / 0.871`（重排 `0.561 / 0.820`） | `0.960 / 0.992` | `0.958 / 0.976` | `L0` $\alpha=0/0.2$，test `+0.30%`（噪声底内） | 无（baseline $= c$） |
 
 ---
 
-## 4. 讨论、局限性与后续工作
+## 4. 核心结论
 
-### 4.1 结论边界与局限
+### 4.1 原论文核心结论的复现情况与差异
 
-1. **线性可解码不等于模型在计算中因果使用了这个量。** 线性探针只能说明某一阶段的表示中存在线性可读的分量，不能证明前向计算因果依赖这个方向，也不能区分“模型在早期用非线性方式编码了原始信息”和“中间量已经算出来了”。例如在 `E0` 上，MLP 探针就已经能达到 `0.975–0.985`。
+* **研究目的**：明确本研究在 `TabPFN-3.5-fast` 上对 TTLG（Gupta et al., arXiv:2601.08181）核心结论的复现程度、与原论文侧重点及实验设定的差异，并检验 WCL Appendix G 的均值差 steering 协议在基线与扩展任务上的表现。
 
-2. **早期轨迹对 Token 分组和列排列很敏感。** 特征分组采用 `torch.roll` 的 `-(1,2,4)` 位移；当 `C=4` 时，每个 Token 覆盖 3/4 列且有重复，并不是留一列的设计。noise 中只做了一次输入列置换，就已经让早期 `FD1` 从 `0.002` 变到 `0.561`，而端到端结果和 `L2` 之后的表示基本不变。目前还分不清这种变化来自 Token 位置、指纹槽位还是内部 shuffle 的随机状态，需要多次置换重复来区分。
+* **实验设计**：围绕 TTLG 的组合算术与表征探测思路，在 $y=ab+c$ 上执行 17 阶段逐层线性探针、特征列与 CLS Token 探针、20-fit 4 折分组跨拟合测试；同时按照 WCL Appendix G 的协议，实测乘性输入与 $b=0$ 加性对照（对应 $y=c$）之间的激活均值差 $\delta$ 及其 steering 表现。WCL 原文使用 TabPFN-2.5，本报告将该协议移植到 `TabPFN-3.5-fast` 并扩展到全部六个任务。
 
-3. **模型与数据设定比较单一。** 所有结果都来自单个检查点 `TabPFN-3.5-fast`，并且固定 `n_estimators=1`、`random_state=42`、开启 Fingerprint、原始特征独立服从标准正态分布。context_coeff 中每个拟合只抽取一次系数，总共只有 20 个拟合（$|\alpha|$ 的均值为 1.16，其中 16 个为正、4 个为负）。多 estimator、相关特征、非高斯分布以及真实表格数据都还没有覆盖。
+* **现象**：在 $y=ab+c$ 上，`E0` 的 $ab$ 线性探针接近 $0$，`FD1` 升至 $0.596$，`FD2` 升至 $0.839$，`CA1/CA2` 升至 $0.929/0.971$，ICL 中后段稳定在 $0.989\text{–}0.995$；早期 `FD1` 信号集中在含 `{a,b}` 的 Token 上，随后在 `CA1–CA2` 向 CLS Token 汇聚；跨拟合在 `FD1–CA2` 因拟合级偏移出现负 $R^2$，至 `L2` 后回升至 $0.957\text{–}0.978$；而在基线及多个无捷径任务上注入均值差 $\delta$ 后，测试集 MSE 改善幅度微弱且位于噪声底内，带隐藏项的任务则出现高达 $29\text{–}35\%$ 的验证集改善。
 
-4. **跨拟合的方差和评价指标需要谨慎解读。** 4 折分组交叉验证的折数较少；早期原始跨拟合 $R^2$ 会受到较大的 $\|\mathrm{bias}\|$ 影响，因此应当把组内 $\mathrm{corr}^2$ 和 $\|\mathrm{bias}\|$ 结合起来看。在高维相关表示下，Ridge 权重并不唯一，权重余弦不可靠。hidden_quad 的 `E0` 均值还会受到个别 LOOCV 外推异常 seed 的影响（报告中同时给出了中位数），而且它的目标含四次项 $a^2b^2$，分布重尾，测试 MSE 的方差也大。
+* **结论**：逐阶段与逐 Token 信号演进、`{a,b}` 共现约束、向 CLS 汇聚趋势以及深层 ICL 跨拟合稳定性较好地印证了 TTLG 关于表征逐步形成与跨上下文子空间对齐的观察。WCL Appendix G 的均值差 δ steering 及条件均值混杂分析由本研究移植到 `TabPFN-3.5-fast` 并扩展至全部六个任务。在无捷径任务上均值差 $\delta$ 注入未带来显著稳定的测试集增益，在隐藏变体上又易受可见特征条件均值影响，因此干预实验需结合条件均值基线进行对照。
 
-5. **Task vector 的统计功效和混杂因素有限。** 我们只用了 3 组随机种子各运行一遍，每组 256 条测试样本；noise 任务中 $\alpha=0$ 的重复运行显示，测试 MSE 改善指标本身就有约 $\pm1\%$ 的噪声底。hidden_abs 和 hidden_quad 在验证集上的大幅改善与加性查询下的条件均值理论上限（31.8%/30%）混在一起，无法分开。`LN` 和较深位置的注入没有实际效果。这些结果并不能说明“不存在任何因果方向”，只能说明均值差方向在没有捷径的任务上没有被验证集选出来，而 hidden 系列需要专门设计对照基线。WCL 原文也只用了一个任务（$y=ab+c$）和一种方向估计器（mean-diff），并明确把 Appendix G 的结果标为初步结论。
+### 4.2 跨算术公式的中间量学习机制是否可复现
 
-### 4.2 后续工作
+* **研究目的**：检验单公式 $y=ab+c$ 上观察到的阶段与 Token 演化模式，在隐藏中间量、变系数、多步级联与零系数噪声等不同算术结构中是否具有可复现性。
 
-- **扣除条件均值的 steering 对照**：对 hidden_abs 和 hidden_quad，改用 $c-0.798a$ / $c+a^2$ 作为解析 baseline；或者设计一个新的隐藏公式，使 $E[y|a,0,c]=c$（例如让 $b$ 以奇函数方式进入，使隐藏项在 $b=0$ 处的条件均值为零），从而把真正的样本特异计算恢复与条件均值偏移区分开。
-- **增加随机种子重复并完善对照**：增加随机种子对数，在测试集上报告平均 MSE 及其采样方差或噪声底，而不是只报告逐样本比值；同时让随机方向对照在验证集上也走与主方向相同的 $\alpha$ 选择流程，使两者的选择预算匹配。
-- **激活修补与结构消融**：在 $X$ 与 $X_{\text{add}}$ 两个前向过程下，对特定阶段、Token 和 CLS 块做 activation patching 与消融，以区分某表征是仅足够完成任务，还是前向计算确实必须依赖它；对 cascade，重点检查 `L1/L2` 上的 $y$ 方向由哪些 Token 或注意力头携带；对 context_coeff，检查支持集中的 $\alpha$ 符号与幅度是如何被读出并乘到 $ab$ 子空间上的。
-- **系统的特征重排与分组实验**：对 noise 和 `C=4` 任务做多组输入列置换以及 `FEATURE_SHIFT_METHOD` 对照，量化早期 FD 轨迹的排列敏感性来源，并把“端到端结果不变”与“表示轨迹并不保持不变”分开报告。
-- **更多公式与真实数据**：扩展到更深的嵌套结构、更多噪声特征、不同噪声幅度（例如 $\epsilon n$ 扫参）、非高斯或相关输入以及真实表格任务，检验层级差和跨拟合恢复次序是否具有普适性。
+* **实验设计**：在统一模型配置与探针协议下，对 `ab_plus_c`、`hidden_abs`、`hidden_quad`、`context_coeff`、`cascade` 与 `noise` 共 6 个任务分别开展 20-seed 17 阶段探针与逐 Token 探针评估。
+
+* **现象**：六类任务的端到端测试 $R^2$ 均处于较高水平（`hidden_quad` 为 $0.974$，其余为 $0.984\text{–}0.999$）；各任务 `E0` 处的 $ab$ 线性探针均在 $0$ 附近，`FD1–FD2` 阶段出现 $ab$ 线性可读性且集中于同时含 `{a,b}` 的 Token，`CA1–CA2` 阶段信号从特征 Token 向 8 个 CLS Token 扩散汇聚，ICL 中后段 $ab$ 线性探针稳定在 $0.98\text{–}0.995$。
+
+* **结论**：在多种组合算术结构下，“早期无线性乘积信号 $\rightarrow$ `FD1–FD2` 在 `{a,b}` 共现 Token 形成信号 $\rightarrow$ `CA1–CA2` 向 CLS 汇流 $\rightarrow$ ICL 中后段高且稳定”的表征演进模式具有较强的可复现性。
+
+### 4.3 中间量计算完成的时机
+
+* **研究目的**：考察早期 `FD1` 阶段出现较高线性可读性是否意味着模型在 `FD1` 已普遍完成乘法计算，以及特征数量、Token 分组与输入列排列对早期读出的影响。
+
+* **实验设计**：结合 `C=6` 的 `noise` 任务（含 `perm=[3,1,4,0,2]` 输入列重排对照与修正后的 `torch.roll` 分组语义）以及 `cascade` 任务，对比各层整层探针、单 Token 探针与原始输入线性和二次基线。
+
+* **现象**：在原序 `C=6` 的 `noise` 任务中，`FD1` 整层 $ab$ 探针为 $0.002$（仅 `col3={a,b,n2}` 为 $0.137$），`FD2` 才升至 $0.871$；输入列重排后 `FD1` 整层升至 $0.561$。在 `cascade` 任务中，`FD1` 上 $u=ab$ 为 $-0.019$（至 `FD2` 为 $0.411$），而 $v=u+c$ 在 `E0/FD1` 的 $0.46\text{–}0.483$ 接近只用 $c$ 的线性基线 $0.490$。
+
+* **结论**：`FD1` 阶段出现高读出只适用于部分组合算术任务；早期阶段的可读性受列数、Token 覆盖结构、输入列排列以及目标中既有线性分量的影响，需结合基线对照审慎解读。
+
+### 4.4 多步级联任务中，中间量的形成顺序与独立性
+
+* **研究目的**：刻画三步级联公式 $u=ab,\ v=u+c,\ y=vd$ 中各中间变量与最终输出的线性可解码性变化节奏，以及它们在跨上下文拟合中的恢复顺序与差异。
+
+* **实验设计**：在 `cascade` 上分别训练针对 $u$、$v$ 与 $y$ 的 17 阶段线性探针和 Token 探针，对照原始输入的线性与全二次基线（特别是 $cd$ 子项），并开展 20-fit 4 折分组跨拟合评估。
+
+* **现象**：在 `CA1–CA3` 阶段，$u$ 与 $v$ 的线性探针已达 $0.885\text{–}0.979$，而 $y=vd$ 维持在 $\approx 0.50$ 附近（接近二次基线 $cd$ 子项的 $0.488$），直到 `L1–L2` 才跃升至 $0.839/0.945$。跨拟合恢复先后顺序为 $v$ 最早、其次是 $u$、最后是 $y$（如 `L2` 时三者原始 `cross-fit` 分别为 $0.499$、$-0.006$、$0.779$，`L7` 达 $0.911$、$0.838$、$0.947$）。
+
+* **结论**：多步级联表征在不同计算阶段呈现分步显露特征，`CA` 阶段对 $y$ 的部分线性可读性与 $cd$ 等低阶项相关，完整三步交互在 ICL 早期（`L1–L2`）才在线性探针中显著跃升，且不同目标在不同上下文拟合间的对齐速度各不相同。
+
+### 4.5 上下文系数、噪声特征与 Task Vector 干预的方法学警示
+
+* **研究目的**：分析上下文系数对子空间迁移的影响、零系数噪声特征在内部表示中的保留与过滤情况，以及均值差 $\delta$ steering 在隐藏中间量任务上的评估混杂问题。
+
+* **实验设计**：在 `context_coeff` 中对比裸 $ab$、$\alpha ab$ 与 $y$ 的跨拟合迁移；在 `noise` 中追踪 $n_1,n_2$ 各层线性可读性与列重排前后轨迹；在全部 6 个任务上跑 3-replicate 的均值差 $\delta$ steering 干预，核算加性查询 $b=0$ 下的可见条件均值理论上限并与各对照方向对比。
+
+* **现象**：`context_coeff` 在 `L2` 的跨拟合 $R^2$ 上，裸 $ab$ 为 $0.454$，而 $\alpha ab$ 为 $0.785$、$y$ 为 $0.856$。`noise` 中 $n_1,n_2$ 到 `L7` 的线性探针分数接近 $1.000$，但 `FD` 阶段仍只在 `{a,b}` 共现 Token 上形成 $ab$ 信号，且 `L2` 之后原序与重排轨迹基本一致。steering 实验中仅 `hidden_abs` 与 `hidden_quad` 在验证集出现 $29\text{–}35\%$ 的 MSE 改善，对应加性查询 $b=0$ 下可见特征 $(a,c)$ 的条件期望 $c-0.798a$（理论 MSE 降幅上限约 $31.8\%$）与 $c+a^2$（理论上限 $30\%$），其余四个无捷径任务验证集多选 $\alpha=0$ 或近 $0$，测试集变化位于约 $\pm 1\%$ 噪声底内。
+
+* **结论**：上下文系数主要作用于输出贡献与输出子空间，裸 $ab$ 方向的跨上下文通用性较弱；零系数噪声特征在全层保持清晰的线性可读性，同时通过共现与聚合机制参与有效交互的读出；`hidden_abs` 与 `hidden_quad` 的 steering 改善与加性查询 $b=0$ 下的条件均值捷径高度重叠，后续因果干预需扣除或规避条件均值捷径，才能把增益归因于样本级隐藏中间计算的恢复。
 
 ---
 
-## 5. 复现实验与产物索引
+## 5. 局限性与后续工作
 
-- **详细实验文档（中文）**：
-  - [基线 ab+c 改进实验](../docs/实验文档_从激活恢复ab_改进实验.md)、[基线初版](../docs/实验文档_从激活恢复ab.md)、[公式复原](../docs/实验文档_公式复原.md)
-  - [hidden_abs](../docs/实验文档_隐藏抵消_abs.md)、[hidden_quad](../docs/实验文档_隐藏抵消_quad.md)、[context_coeff](../docs/实验文档_上下文系数.md)、[cascade](../docs/实验文档_多步级联.md)、[noise](../docs/实验文档_噪声冗余.md)
-- **脚本与结果目录**：`../experiments/ab_plus_c/`（`probe_ab_activation.py`、`probe_ab_v2.py`、`probe_ab_crossfit.py`、`probe_ab_taskvector.py`、`repro_formula.py` 及对应结果 JSON）；`../experiments/{hidden_abs,hidden_quad,context_coeff,cascade,noise}/`（各含 `experiment_suite.py`、`config.json`、`results_probe.json`、`results_crossfit.json`、`results_taskvector.json`；noise 另有 `results_probe_permuted.json`）。脚本通过环境变量 `TABPFN_MODEL_PATH` 定位权重（默认 `tabpfn-v3.5-fast-20260909.safetensors`），权重文件不随仓库分发。
-- **图表资源（`../figures/`）**：
-  - 基线：`fig_probe_ab_layers.png`、`fig_ab_v2_stages.png`、`fig_ab_v2_token.png`、`fig_ab_v2_controls.png`、`fig_ab_crossfit.png`、`fig_ab_taskvector.png`
-  - 各公式：`fig_hidden_abs_{stage,token,crossfit,taskvector}.png`、`fig_hidden_quad_{...}.png`、`fig_context_coeff_{...}.png`、`fig_cascade_{...}.png`、`fig_noise_{stage,token,stage_permuted,token_permuted,crossfit,taskvector}.png`
-- **语言版本**：本报告英文版见 [report_en.md](report_en.md)。
+### 5.1 研究局限
+
+* **线性可解码性与因果机制的区别**：线性探针反映某阶段表征中是否存在线性可提取的信息；前向计算是否因果依赖该方向需要干预实验检验。早期 `E0` 上 MLP 探针可达 $0.975\text{–}0.985$，也说明原始信息可经非线性变换提取。
+
+* **Token 分组移位与单次列重排限制**：特征分组 `torch.roll` 移位 $-(1,2,4)$ 在 `C=4` 时使多数 Token 覆盖 3/4 列且存在重叠，`noise` 仅测试了单一列置换 `perm=[3,1,4,0,2]`，尚需多组置换区分 Token 位置、指纹槽位与内部 shuffle 随机状态的影响。
+
+* **实验设定与统计功效边界**：实验集中在 `TabPFN-3.5-fast`（`n_estimators=1`、`random_state=42`、Fingerprint 开启）与独立标准正态输入；跨拟合采用 4 折分组交叉验证，早期原始 `cross-fit` $R^2$ 受 $\|\mathrm{bias}\|$ 影响较大，高维 Ridge 权重余弦受解空间非唯一性影响；steering 仅 3 个 replicate 且测试集为 256 行（`noise` 在 $\alpha=0$ 下约有 $\pm 0.9\%$ 的 replicate 间波动），同时 `hidden_abs` 与 `hidden_quad` 存在条件均值捷径混杂。
+
+### 5.2 后续工作
+
+* **条件均值无混杂的干预设计**：在 `hidden_abs` 与 `hidden_quad` 中改用 $c-0.798a$ 与 $c+a^2$ 作为解析对照基线，或构造 $E[y|a,0,c]=c$ 的奇函数隐藏任务，分离样本级计算恢复与条件均值偏移。
+
+* **激活修补与电路定位**：在 $X$ 与 $X_{\text{add}}$ 双前向传播下对关键阶段、Token 或 CLS 块实施 activation patching 与消融，检验 `cascade` 在 `L1/L2` 跃升的 $y$ 表征及 `context_coeff` 中 $\alpha$ 调制的承载位置。
+
+* **多置换与任务泛化扩展**：增加输入列置换次数与 `FEATURE_SHIFT_METHOD` 对照，并扩展至更深嵌套公式、不同噪声强度、非高斯/相关特征及真实表格数据集，检验阶段时序与跨拟合恢复规律的适用范围。
+
+---
+
+## 6. 复现实验与产物索引
+
+* **中文实验文档**：[实验文档_从激活恢复ab_改进实验.md](../docs/实验文档_从激活恢复ab_改进实验.md)、[实验文档_从激活恢复ab.md](../docs/实验文档_从激活恢复ab.md)、[实验文档_公式复原.md](../docs/实验文档_公式复原.md)、[实验文档_隐藏抵消_abs.md](../docs/实验文档_隐藏抵消_abs.md)、[实验文档_隐藏抵消_quad.md](../docs/实验文档_隐藏抵消_quad.md)、[实验文档_上下文系数.md](../docs/实验文档_上下文系数.md)、[实验文档_多步级联.md](../docs/实验文档_多步级联.md)、[实验文档_噪声冗余.md](../docs/实验文档_噪声冗余.md)。
+* **脚本与结果文件**：[`../experiments/ab_plus_c/`](../experiments/ab_plus_c)（`probe_ab_activation.py`、`probe_ab_v2.py`、`probe_ab_crossfit.py`、`probe_ab_taskvector.py`、`repro_formula.py` 及对应 JSON）与 [`../experiments/`](../experiments) 下的 `hidden_abs`、`hidden_quad`、`context_coeff`、`cascade`、`noise` 五个目录（各含 `experiment_suite.py`、`config.json`、`results_probe.json`、`results_crossfit.json`、`results_taskvector.json`，`noise` 另含 `results_probe_permuted.json`）；模型权重通过环境变量 `TABPFN_MODEL_PATH` 指定（默认 `tabpfn-v3.5-fast-20260909.safetensors`）。
+* **架构图与实验图表**：[`fig_model_architecture.png`](../figures/fig_model_architecture.png)（早期详细架构图 [`fig_tabpfn_v3_5_architecture.png`](../figures/fig_tabpfn_v3_5_architecture.png) 保留）、[`fig_probe_ab_layers.png`](../figures/fig_probe_ab_layers.png)、[`fig_ab_v2_stages.png`](../figures/fig_ab_v2_stages.png)、[`fig_ab_v2_token.png`](../figures/fig_ab_v2_token.png)、[`fig_ab_v2_controls.png`](../figures/fig_ab_v2_controls.png)、[`fig_ab_crossfit.png`](../figures/fig_ab_crossfit.png)、[`fig_ab_taskvector.png`](../figures/fig_ab_taskvector.png)，以及各变体对应的 `fig_{hidden_abs,hidden_quad,context_coeff,cascade,noise}_{stage,token,crossfit,taskvector}.png` 与 `fig_noise_{stage_permuted,token_permuted}.png`。
+* **英文版本**：[report_en.md](report_en.md)。
