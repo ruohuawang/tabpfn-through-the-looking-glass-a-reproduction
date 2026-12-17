@@ -17,9 +17,9 @@
 
 ## 模型架构示意
 
-![TabPFN-3.5 (Fast) 模型架构示意](figures/fig_tabpfn_v3_5_architecture.png)
+![TabPFN-3.5-fast 模型架构与前向挂钩阶段](figures/fig_model_architecture.png)
 
-依据 `tabpfn/architectures/tabpfn_v3_5.py`（tabpfn 10.3.0）、Fast checkpoint 配置以及 TabPFN-3.5 技术报告（Prior Labs Team, 2026）第 3.1–3.2 节绘制的 TabPFN-3.5-Fast 架构示意。图中阶段代号（`E0`、`FD1–FD3`、`CA1–CA3`、`L0–L8`、`LN`）与报告一致，并标出了 Fast checkpoint 的张量形状、头数和层数。矢量版见 [`figures/fig_tabpfn_v3_5_architecture.svg`](figures/fig_tabpfn_v3_5_architecture.svg)，绘图脚本见 [`figures/make_architecture_figure.py`](figures/make_architecture_figure.py)。
+依据 `tabpfn/architectures/tabpfn_v3_5.py`（tabpfn 10.3.0）、Fast checkpoint 配置以及 TabPFN-3.5 技术报告（Prior Labs Team, 2026）第 3.1–3.2 节绘制的 TabPFN-3.5-Fast 架构示意。图中按前向传播分为六个面板：输入与特征分组、群组嵌入（`E0`）、特征分布嵌入（`FD1–FD3`）、列聚合（`CA1–CA3`）、ICL Transformer（`L0–L8`、`LN`）和预测头；底部列出报告使用的 17 个挂钩阶段。更详细的早期版本仍保留在仓库中：[`figures/fig_tabpfn_v3_5_architecture.png`](figures/fig_tabpfn_v3_5_architecture.png)。
 
 ## 报告与文档
 
@@ -28,7 +28,7 @@
   - [基线改进版](docs/实验文档_从激活恢复ab_改进实验.md) · [基线初始版](docs/实验文档_从激活恢复ab.md) · [公式复原](docs/实验文档_公式复原.md)
   - [hidden_abs](docs/实验文档_隐藏抵消_abs.md) · [hidden_quad](docs/实验文档_隐藏抵消_quad.md) · [context_coeff](docs/实验文档_上下文系数.md) · [cascade](docs/实验文档_多步级联.md) · [noise](docs/实验文档_噪声冗余.md)
 - **英文 README**：[README.md](README.md)
-- **全部英文图片**位于 [`figures/`](figures/)，其中包含架构示意图 [`fig_tabpfn_v3_5_architecture.png`](figures/fig_tabpfn_v3_5_architecture.png)。
+- **全部英文图片**位于 [`figures/`](figures/)，其中包含架构示意图 [`fig_model_architecture.png`](figures/fig_model_architecture.png)。
 
 ## 项目结构
 
@@ -50,8 +50,9 @@ github_upload/
 │   ├── 实验文档_上下文系数.md
 │   ├── 实验文档_多步级联.md
 │   └── 实验文档_噪声冗余.md
-├── figures/                     # 29 张英文 PNG 图片（另含 SVG），被报告与文档引用
-│   ├── fig_tabpfn_v3_5_architecture.png   # 模型架构示意图（另有 .svg）
+├── figures/                     # 30 张英文 PNG 图片，被报告与文档引用
+│   ├── fig_model_architecture.png # 模型架构与前向挂钩阶段
+│   ├── fig_tabpfn_v3_5_architecture.png   # 早期详细架构示意图（保留）
 │   ├── make_architecture_figure.py        # 架构示意图生成脚本
 │   ├── fig_probe_ab_layers.png  # 5-seed 基线阶段探针
 │   ├── fig_ab_v2_{stages,token,controls}.png

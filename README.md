@@ -17,9 +17,9 @@ The stage/token/cross-fit probing protocol, and the claims about where the inter
 
 ## Model Architecture
 
-![TabPFN-3.5 (Fast) model architecture](figures/fig_tabpfn_v3_5_architecture.png)
+![TabPFN-3.5-fast model architecture and forward hook stages](figures/fig_model_architecture.png)
 
-A code-grounded schematic of TabPFN-3.5-Fast, drawn from `tabpfn/architectures/tabpfn_v3_5.py` (tabpfn 10.3.0), the Fast checkpoint configuration, and Sections 3.1–3.2 of the TabPFN-3.5 Technical Report (Prior Labs Team, 2026). It uses the same stage notation as the reports (`E0`, `FD1–FD3`, `CA1–CA3`, `L0–L8`, `LN`) and lists the tensor shapes, head counts, and block counts of the Fast checkpoint. Vector version: [`figures/fig_tabpfn_v3_5_architecture.svg`](figures/fig_tabpfn_v3_5_architecture.svg); generator script: [`figures/make_architecture_figure.py`](figures/make_architecture_figure.py).
+A compact schematic of TabPFN-3.5-Fast and its forward hook stages, drawn from `tabpfn/architectures/tabpfn_v3_5.py` (tabpfn 10.3.0), the Fast checkpoint configuration, and Sections 3.1–3.2 of the TabPFN-3.5 Technical Report (Prior Labs Team, 2026). Six panels follow the forward pass: input and feature grouping, group embedding (`E0`), the feature-distribution embedder (`FD1–FD3`), the column aggregator (`CA1–CA3`), the ICL transformer (`L0–L8`, `LN`), and the prediction heads; the footer lists the 17 hooked stages used in the reports. A more detailed earlier schematic is retained in the repository as [`figures/fig_tabpfn_v3_5_architecture.png`](figures/fig_tabpfn_v3_5_architecture.png).
 
 ## Reports and Documents
 
@@ -28,7 +28,7 @@ A code-grounded schematic of TabPFN-3.5-Fast, drawn from `tabpfn/architectures/t
   - [Baseline improved](docs/实验文档_从激活恢复ab_改进实验.md) · [Baseline initial](docs/实验文档_从激活恢复ab.md) · [Formula reproduction](docs/实验文档_公式复原.md)
   - [hidden_abs](docs/实验文档_隐藏抵消_abs.md) · [hidden_quad](docs/实验文档_隐藏抵消_quad.md) · [context_coeff](docs/实验文档_上下文系数.md) · [cascade](docs/实验文档_多步级联.md) · [noise](docs/实验文档_噪声冗余.md)
 - **Chinese README**: [README_zh.md](README_zh.md)
-- **All-English figures** are in [`figures/`](figures/), including the architecture diagram [`fig_tabpfn_v3_5_architecture.png`](figures/fig_tabpfn_v3_5_architecture.png).
+- **All-English figures** are in [`figures/`](figures/), including the architecture diagram [`fig_model_architecture.png`](figures/fig_model_architecture.png).
 
 ## Project Structure
 
@@ -50,8 +50,9 @@ github_upload/
 │   ├── 实验文档_上下文系数.md
 │   ├── 实验文档_多步级联.md
 │   └── 实验文档_噪声冗余.md
-├── figures/                     # 29 English PNG figures (+ SVG) referenced by reports/docs
-│   ├── fig_tabpfn_v3_5_architecture.png   # model architecture schematic (+ .svg)
+├── figures/                     # 30 English PNG figures referenced by reports/docs
+│   ├── fig_model_architecture.png # model architecture and forward hook stages
+│   ├── fig_tabpfn_v3_5_architecture.png   # earlier detailed schematic (retained)
 │   ├── make_architecture_figure.py        # generator for the architecture schematic
 │   ├── fig_probe_ab_layers.png  # 5-seed baseline stage probes
 │   ├── fig_ab_v2_{stages,token,controls}.png
