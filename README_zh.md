@@ -2,9 +2,9 @@
 
 **语言 / Language:** [English](README.md) · **简体中文（当前）**
 
-本仓库是对 Gupta 等（*TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*, arXiv:2601.08181）机制探针流程的**复现与扩展**，实验在 **TabPFN-3.5-fast**（`tabpfn==10.3.0`）上完成：一方面复现基线的线性探针与跨拟合分析，另一方面在三个方向上做扩展——新增五个机制变体、把跨拟合分析拆成同拟合/组内合并/跨拟合三层来考察、以及专门排查 Task Vector steering 中的条件均值混杂。仓库包含基线任务 $y=ab+c$ 及五个机制变体：
+本仓库是对 Gupta 等（*TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*, arXiv:2601.08181；下文简称 **TTLG**，取自标题中的 “Through The Looking Glass”）机制探针流程的**复现与扩展**，实验在 **TabPFN-3.5-fast**（`tabpfn==10.3.0`）上完成：一方面复现基线的线性探针与跨拟合分析，另一方面在三个方向上做扩展——新增五个机制变体、把跨拟合分析拆成同拟合/组内合并/跨拟合三层来考察、以及专门排查 Task Vector steering 中的条件均值混杂。仓库包含基线任务 $y=ab+c$ 及五个机制变体：
 
-其中逐阶段/逐 Token 探针、跨拟合流程，以及“中间乘积 $ab$ 在哪个阶段变得线性可读”这类结论，来自 **TabPFN Through The Looking Glass**（下文简称 TTLG，arXiv:2601.08181，使用 TabPFN v2）。均值差 Task Vector / 激活 steering 实验则来自其后续扩展 **Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function**（Gupta et al., arXiv:2606.12917，使用 TabPFN-2.5）的 Appendix G；这篇工作可以看作对 TTLG 的扩展，与 TTLG 共享作者 Dhruv Kumar。该文 Appendix G 在单一任务上已经报告了 steering 的否定结果（test MSE 改善 +0.0%，recovery −0.8%）。我们把该协议移植到 TabPFN-3.5-fast，并扩展到全部 6 个任务。
+其中逐阶段/逐 Token 探针、跨拟合流程，以及“中间乘积 $ab$ 在哪个阶段变得线性可读”这类结论，来自 **TTLG**（arXiv:2601.08181，使用 TabPFN v2）。均值差 Task Vector / 激活 steering 实验则来自其后续扩展 **Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function**（Gupta et al., arXiv:2606.12917；下文简称 **WCL**，取自标题中的 “Where Computation Lives”；使用 TabPFN-2.5）的 Appendix G；这篇工作可以看作对 TTLG 的扩展，与 TTLG 共享作者 Dhruv Kumar。该文 Appendix G 在单一任务上已经报告了 steering 的否定结果（test MSE 改善 +0.0%，recovery −0.8%）。我们把该协议移植到 TabPFN-3.5-fast，并扩展到全部 6 个任务。
 
 | 目录 | 公式 | 研究重点 |
 |---|---|---|

@@ -2,7 +2,7 @@
 
 > **版本说明**：本文档记录的是最初基线版本（5 个 DGP seed，按阶段展平全部 token 的 Ridge 探针）。后续评审改进实验见 [实验文档_从激活恢复ab_改进实验.md](实验文档_从激活恢复ab_改进实验.md)（20 seeds、token-level、probe 复杂度/维度/fingerprint/原始输入对照与跨拟合验证）。基线结果保留不改，用于对照；其中“FD1 阶段形成乘法”等早期表述在改进版文档中已按新证据收紧。
 
-> 本步骤对应 Gupta (2026)《TabPFN Through The Looking Glass》§3.3 的 **intermediary probe（中间量探针）**：模型换成本机 `tabpfn==10.3.0` 加载的 `tabpfn-v3.5-fast-20260909.safetensors`。只做相关性线性探针，不包含消融/steering 等因果验证。
+> 本步骤对应 Gupta (2026)《TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations》（arXiv:2601.08181；下文简称 TTLG，取自标题中的 “Through The Looking Glass”）§3.3 的 **intermediary probe（中间量探针）**：模型换成本机 `tabpfn==10.3.0` 加载的 `tabpfn-v3.5-fast-20260909.safetensors`。只做相关性线性探针，不包含消融/steering 等因果验证。
 
 - 脚本：[probe_ab_activation.py](../experiments/ab_plus_c/probe_ab_activation.py)
 - 结果：[probe_ab_results.json](../experiments/ab_plus_c/probe_ab_results.json)

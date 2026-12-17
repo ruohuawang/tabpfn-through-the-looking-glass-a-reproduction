@@ -2,7 +2,7 @@
 
 > 本文档是 [实验文档_从激活恢复ab.md](实验文档_从激活恢复ab.md)（5-seed 基线）的评审改进版。基线脚本与结果保留不动，便于对照。
 >
-> 目标仍是 DGP `a,b,c ~ iid N(0,1)`、`y = a·b + c` 上，用探针从 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，`tabpfn-v3.5-fast-20260909.safetensors`，`n_estimators=1`，`random_state=42`）的中间激活中恢复中间积 `a·b`。主体（第 1–5 节）属于**相关性探针**，对应 *TabPFN Through The Looking Glass*（Gupta et al., arXiv:2601.08181）；第 5.5 节补充了 *Where Computation Lives Inside TabPFN*（Gupta et al., arXiv:2606.12917，下文简称 WCL）Appendix G 风格的 mean-diff task vector / activation steering 因果干预初探。
+> 目标仍是 DGP `a,b,c ~ iid N(0,1)`、`y = a·b + c` 上，用探针从 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，`tabpfn-v3.5-fast-20260909.safetensors`，`n_estimators=1`，`random_state=42`）的中间激活中恢复中间积 `a·b`。主体（第 1–5 节）属于**相关性探针**，对应 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Gupta et al., arXiv:2601.08181；下文简称 TTLG，取自标题中的 “Through The Looking Glass”）；第 5.5 节补充了 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917；下文简称 WCL，取自标题中的 “Where Computation Lives”）Appendix G 风格的 mean-diff task vector / activation steering 因果干预初探。
 
 ## 0. 文件与运行方式
 
