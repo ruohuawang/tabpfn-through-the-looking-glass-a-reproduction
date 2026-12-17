@@ -4,6 +4,8 @@
 
 本仓库在 **TabPFN-3.5-fast**（`tabpfn==10.3.0`）上复现并扩展 Gupta 等（*TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*, arXiv:2601.08181）的机制探针流程，包含基线任务 $y=ab+c$ 及五个机制变体：
 
+其中逐阶段/逐 Token 探针、跨拟合流程，以及“中间乘积 $ab$ 在哪个阶段变得线性可读”这类结论，来自 **TabPFN Through The Looking Glass**（下文简称 TTLG，arXiv:2601.08181，使用 TabPFN v2）。均值差 Task Vector / 激活 steering 实验则来自其后续扩展 **Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function**（Gupta et al., arXiv:2606.12917，使用 TabPFN-2.5）的 Appendix G；这篇工作可以看作对 TTLG 的扩展，与 TTLG 共享作者 Dhruv Kumar。该文 Appendix G 在单一任务上已经报告了 steering 的否定结果（test MSE 改善 +0.0%，recovery −0.8%）。我们把该协议移植到 TabPFN-3.5-fast，并扩展到全部 6 个任务。
+
 | 目录 | 公式 | 研究重点 |
 |---|---|---|
 | `experiments/ab_plus_c` | $y = ab + c$ | 基线逐阶段/逐 token 探针、复杂度对照、跨拟合、task vector |
@@ -129,7 +131,7 @@ python probe_ab_activation.py
 
 > **阶段代号说明**：`E0` 是输入嵌入层；`FD1–FD3` 是特征分布嵌入模块的三层；`CA1–CA3` 是列聚合模块的各阶段（`CA1`、`CA2` 为两个聚合 block，`CA3` 为聚合后的输出层归一化）；`L0–L8` 是 ICL 部分（`L0` 为第一个 ICL block 的输入，`L1–L8` 为 8 个 ICL block 的输出，`L2` 即第二个 ICL block 的输出）；`LN` 为最终输出层归一化。
 
-1. **原论文结论在基线任务上的复现情况。** 在 `y = ab + c` 上，沿 17 个前向节点做线性探针可以看到：`E0` 几乎读不出 $ab$（$R^2 \approx -0.012$），信号在 `FD1–FD2` 阶段出现（`0.596`，随后 `0.839`），并在 `CA1–CA2` 期间从特征 Token 扩散到 8 个 CLS Token（`0.929/0.971`），进入中后段 ICL 层后稳定在 `0.989–0.995`。从 Token 分布看，`FD1` 的早期信号只落在同时包含 `a` 和 `b` 的 Token 上。这些结果与原论文一致；但我们同时发现两点差异：不能把“`FD1` 就完成了乘法”当成普遍结论，而且基线任务上的均值差 steering 并没有带来有意义的因果增益（验证集多选 $\alpha = 0$ 或 `0.2`，测试集 MSE 只改善约 `0.12%`）。
+1. **原论文结论在基线任务上的复现情况。** 在 `y = ab + c` 上，沿 17 个前向节点做线性探针可以看到：`E0` 几乎读不出 $ab$（$R^2 \approx -0.012$），信号在 `FD1–FD2` 阶段出现（`0.596`，随后 `0.839`），并在 `CA1–CA2` 期间从特征 Token 扩散到 8 个 CLS Token（`0.929/0.971`），进入中后段 ICL 层后稳定在 `0.989–0.995`。从 Token 分布看，`FD1` 的早期信号只落在同时包含 `a` 和 `b` 的 Token 上。这些结果与 TTLG 一致，但有两点需要补充说明：第一，不能把“`FD1` 就完成了乘法”当成普遍结论（这是针对 TTLG 早期层读数的修正）；第二，按扩展论文 *Where Computation Lives Inside TabPFN* 的 Appendix G 协议，基线任务上的均值差 steering 并没有带来有意义的因果增益（验证集多选 $\alpha = 0$ 或 `0.2`，测试集 MSE 只改善约 `0.12%`），这与该协议在 TabPFN-2.5 上得到的否定结果一致（test MSE +0.0%，recovery −0.8%）。TTLG 中的线性系数探针和 Logit Lens 分析本轮尚未展开。
 
 2. **跨算术公式的中间量学习机制。** 另外 5 个公式都复现出同一条表征演进路径：`E0` 不线性暴露乘积，`FD1–FD2` 在 `a` 与 `b` 共现的 Token 上把信号拉出来，`CA1–CA2` 再把信号汇入 8 个 CLS Token，中后段 ICL 层则把 $ab$ 的线性可读性维持在 `0.98–0.995`。所有任务的端到端预测精度都很高：除重尾四次项 `hidden_quad` 为 `0.974` 外，其余都在 `0.984–0.999`。
 
@@ -137,7 +139,7 @@ python probe_ab_activation.py
 
 4. **级联任务中中间量的形成顺序。** 虽然 `CA1–CA3` 阶段对 $u$ 和 $v$ 的线性读出已经很高（`0.885–0.976`），最终输出 $y$ 却一直在 `0.50` 左右，和原始二次基线里的 $cd$ 子项（`0.488`）差不多；直到 `L1/L2` 才跳升到 `0.839/0.945`。跨拟合恢复的先后顺序也是 $v \to u \to y$，说明完整的三步交互并不是同时形成的。
 
-5. **来自上下文系数、噪声特征与 Task Vector 干预的方法学警示。** 在 `context_coeff` 中，`L2` 上裸 $ab$ 的跨拟合迁移只有 `0.454`，而 $\alpha ab$ 为 `0.785`，$y$ 为 `0.856`（`L7` 分别为 `0.684/0.893/0.923`），说明系数主要作用在输出子空间上，而不是维护一个共享的裸 $ab$ 方向。在噪声任务中，$n_1, n_2$ 直到 `L7` 的线性可解码度仍约为 `1.0`，但 `FD` 阶段依然只在 `{a,b}` 共现 Token 上形成 $ab$。最关键的是，均值差 steering 的大幅验证集增益只出现在 `hidden_abs` 和 `hidden_quad` 上（29–35%），这是因为加性查询取 $b = 0$ 时暴露了一个可见的条件均值捷径（`c - 0.798a` / `c + a^2`，理论上限 31.8%/30%）；其余四个任务在验证集上选择 $\alpha = 0$ 或接近 0，测试集也没有超过约 $\pm 1\%$ 采样噪声底的增益。因此，隐藏任务上的增益不能解读为样本级的因果恢复。
+5. **来自上下文系数、噪声特征与 Task Vector 干预的方法学警示。** 在 `context_coeff` 中，`L2` 上裸 $ab$ 的跨拟合迁移只有 `0.454`，而 $\alpha ab$ 为 `0.785`，$y$ 为 `0.856`（`L7` 分别为 `0.684/0.893/0.923`），说明系数主要作用在输出子空间上，而不是维护一个共享的裸 $ab$ 方向。在噪声任务中，$n_1, n_2$ 直到 `L7` 的线性可解码度仍约为 `1.0`，但 `FD` 阶段依然只在 `{a,b}` 共现 Token 上形成 $ab$。最关键的是，均值差 steering（该协议借自 *Where Computation Lives Inside TabPFN* Appendix G）的大幅验证集增益只出现在 `hidden_abs` 和 `hidden_quad` 上（29–35%），这是因为加性查询取 $b = 0$ 时暴露了一个可见的条件均值捷径（`c - 0.798a` / `c + a^2`，理论上限 31.8%/30%）；其余四个任务在验证集上选择 $\alpha = 0$ 或接近 0，测试集也没有超过约 $\pm 1\%$ 采样噪声底的增益。因此，隐藏任务上的增益不能解读为样本级的因果恢复。
 
 ## 注意事项
 
@@ -149,6 +151,8 @@ python probe_ab_activation.py
 
 ## 引用
 
-若使用本仓库代码或结果，请引用原文：
+若使用本仓库代码或结果，请引用两篇来源论文：
 
-> Gupta, A., et al. *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*. arXiv:2601.08181.
+> Gupta, A., Sethi, A., & Kumar, D. *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*. arXiv:2601.08181.
+
+> Gupta, A., Kumar, D., Mandal, M., & Deshpande, S. *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*. arXiv:2606.12917.（FMSD @ ICML 2026 workshop；Appendix G 均值差 Task Vector / 激活 steering 协议的来源。）

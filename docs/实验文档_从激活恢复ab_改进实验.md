@@ -2,7 +2,7 @@
 
 > 本文档是 [实验文档_从激活恢复ab.md](实验文档_从激活恢复ab.md)（5-seed 基线）的评审改进版。基线脚本与结果保留不动，便于对照。
 >
-> 目标仍是 DGP `a,b,c ~ iid N(0,1)`、`y = a·b + c` 上，用探针从 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，`tabpfn-v3.5-fast-20260909.safetensors`，`n_estimators=1`，`random_state=42`）的中间激活中恢复中间积 `a·b`。主体（第 1–5 节）属于**相关性探针**；第 5.5 节补充了 Gupta 2026 Appendix G 风格的 mean-diff task vector / activation steering 因果干预初探。
+> 目标仍是 DGP `a,b,c ~ iid N(0,1)`、`y = a·b + c` 上，用探针从 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，`tabpfn-v3.5-fast-20260909.safetensors`，`n_estimators=1`，`random_state=42`）的中间激活中恢复中间积 `a·b`。主体（第 1–5 节）属于**相关性探针**，对应 *TabPFN Through The Looking Glass*（Gupta et al., arXiv:2601.08181）；第 5.5 节补充了 *Where Computation Lives Inside TabPFN*（Gupta et al., arXiv:2606.12917，下文简称 WCL）Appendix G 风格的 mean-diff task vector / activation steering 因果干预初探。
 
 ## 0. 文件与运行方式
 
@@ -308,11 +308,11 @@ CA1 阶段 feature token 拼接（0.918）明显强于 CLS 拼接（0.785），�
 
 ---
 
-## 5.5 Task vector / activation steering（Gupta 2026 Appendix G 适配）
+## 5.5 Task vector / activation steering（WCL Appendix G 适配）
 
 见 [probe_ab_taskvector.py](../experiments/ab_plus_c/probe_ab_taskvector.py)、[probe_ab_taskvector_results.json](../experiments/ab_plus_c/probe_ab_taskvector_results.json)、[fig_ab_taskvector.png](../figures/fig_ab_taskvector.png)。
 
-**参考思路（论文做法）**：Gupta et al. (2026) 在 Appendix G（及官方 `activation_steering / steering_v3` 脚本）用对比（mean-diff）构造 task vector：对同一条输入构造“乘法 batch” `X_mult=(a,b,c)` 与“加法对照 batch” `X_add=(a,0,c)`（`b=0` 时目标为 `y=c`），在指定 hook 位置计算激活差
+**参考思路（论文做法）**：WCL（*Where Computation Lives Inside TabPFN*，Gupta et al., arXiv:2606.12917）在 Appendix G（及官方 `activation_steering / steering_v3` 脚本）用对比（mean-diff）构造 task vector：对同一条输入构造“乘法 batch” `X_mult=(a,b,c)` 与“加法对照 batch” `X_add=(a,0,c)`（`b=0` 时目标为 `y=c`），在指定 hook 位置计算激活差
 
 `δ = mean_i h(X_mult_i) − mean_i h(X_add_i)`，
 
@@ -376,13 +376,13 @@ L0 对照（同样在 val 选 α，test）：random 选中 α `[0.2,1.5,5.0]`，
 6. **Fingerprint 消融**：FP ON/OFF 预测 R² 几乎相同（0.9987 vs 0.9988），FP OFF 在 FD2 及之后可解码性甚至略高（FD2 0.912 vs 0.839）；但 C 从 4 变 3 同时改变 token 分组覆盖，只能描述性报告，不能归因于 fingerprint 的语义信息。FD1 FP OFF 的均值被 1 个极端外推 seed（−3.639）拖低，必须同时看 median 0.443。
 7. **显著性/不确定性**：20 seeds 下早期各阶段提升均为 20/20 正向且配对检验 p<1e-7；后期 L2 以后差异在 0.001 量级，部分小幅显著回落（L7→L8、L8→LN），实际意义有限。所有 mean/std/CI/median/每 seed 原始值见 JSON。
 8. **跨拟合稳健性（第 5 节）**：FD1–CA2 的线性 `ab` 方向具有明显 fit 依赖：单个全局探针在 pooled-within 下已低于 within-fit，在全新 fits 上 raw R² 因 fit 级偏移而大幅为负（per-fit corr² 0.40–0.78 表明方向信息部分保留）；L2 之后 cross-fit 迁移近乎无损（raw R² 0.96–0.98，corr² 0.97–0.99，|bias| ≤0.10）。即“早期线性可解码”更像 per-fit 重对齐，**越往 ICL 中后期，`a·b` 的线性表示越 fit 共享/稳定**。
-9. **Task vector / steering（第 5.5 节）**：按 Gupta 2026 Appendix G 在 3.5-fast 上构造 mean-diff 方向 `δ = E[h(X_mult)] − E[h(X_add)]` 并在查询行注入。方向几何高度可复现（L0–L5 train/val 余弦 0.976–0.993，LN 0.870），但注入没有可靠恢复：val 在 3 次运行中的 2 次选中 `α=0`，test MSE 改善仅 +0.12%～+0.16%（95% CI 均跨 0），test recovery 为负（−0.08～−0.14），与随机/打乱/`−δ` 对照同样平坦，且 `α≥3` 会使输出发散。这与论文在 TabPFN-2.5 上“consistent but impotent”的定性结论一致；但这只是单一方向估计器（mean-diff）与单任务的初探，不能推广为“所有因果方向都无效”。
+9. **Task vector / steering（第 5.5 节）**：按 WCL Appendix G 在 3.5-fast 上构造 mean-diff 方向 `δ = E[h(X_mult)] − E[h(X_add)]` 并在查询行注入。方向几何高度可复现（L0–L5 train/val 余弦 0.976–0.993，LN 0.870），但注入没有可靠恢复：val 在 3 次运行中的 2 次选中 `α=0`，test MSE 改善仅 +0.12%～+0.16%（95% CI 均跨 0），test recovery 为负（−0.08～−0.14），与随机/打乱/`−δ` 对照同样平坦，且 `α≥3` 会使输出发散。这与 WCL 在 TabPFN-2.5 上“consistent but impotent”的定性结论一致；但这只是单一方向估计器（mean-diff）与单任务的初探，不能推广为“所有因果方向都无效”。
 
 ---
 
 ## 7. 局限与后续（Phase 3）
 
-- **相关性而非因果**：线性/MLP 探针只说明某阶段激活中存在可解码信息，不证明模型前向实际“使用了”该方向。第 5.5 节已按评审建议做了一项**方向级干预**（Gupta 2026 的 mean-diff task vector / steering），结果为方向可复现但注入无效；仍未做：
+- **相关性而非因果**：线性/MLP 探针只说明某阶段激活中存在可解码信息，不证明模型前向实际“使用了”该方向。第 5.5 节已按评审建议做了一项**方向级干预**（WCL 的 mean-diff task vector / steering），结果为方向可复现但注入无效；仍未做：
   1. **Activation patching**：clean 与 corrupted（如改变 `ab` 或把 `b` 置零/打乱）两遍前向，在目标阶段/ token / 特征块把 clean 激活回填，测预测恢复率；
   2. **方向级干预**：用探针权重方向做 steering（沿 `ab` 线性方向加减），看输出是否受控；
   3. **消融**：对 CA 的 CLS/feature token 或 ICL 特定头/特征块做消融，区分必要性与可恢复性（注意既有记忆中的教训：消融峰与 patching 峰可能分离，注意力熵不等于因果必要性，特征块 patching 定位不了全局聚合计算）。

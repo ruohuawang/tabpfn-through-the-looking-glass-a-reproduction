@@ -4,27 +4,30 @@
 
 ## 摘要
 
-上下文学习（ICL）使表格基础模型无需更新参数即可从支持集推断预测规律，但其内部表征如何组织中间计算量仍缺乏系统刻画。受 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Gupta et al., arXiv:2601.08181）启发，本文在 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，权重 `tabpfn-v3.5-fast-20260909.safetensors`，8 个 ICL block，`n_estimators=1`，`random_state=42`，Fingerprint ON）上，以统一协议系统研究了 6 个合成组合算术任务：基线 $y=ab+c$，以及 5 个机制变体——隐藏/抵消型中间量（abs 版 $y=(ab)-\mathrm{sign}(a)|ab|+c$，quad 版 $y=(ab)(ab+1)+c$）、上下文依赖系数 $y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$、多步级联 $u=ab,\ v=u+c,\ y=vd$、以及含两个零系数噪声特征且带输入列重排对照的 $y=ab+c+0\cdot n_1+0\cdot n_2$。
+上下文学习（ICL）使表格基础模型无需更新参数即可从支持集推断预测规律，但其内部表征如何组织中间计算量仍缺乏系统刻画。受 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Gupta et al., arXiv:2601.08181）启发，本文在 `TabPFN-3.5-fast`（`tabpfn==10.3.0`，权重 `tabpfn-v3.5-fast-20260909.safetensors`，8 个 ICL block，`n_estimators=1`，`random_state=42`，Fingerprint ON）上，以统一协议系统研究了 6 个合成组合算术任务：基线 $y=ab+c$，以及 5 个机制变体——隐藏/抵消型中间量（abs 版 $y=(ab)-\mathrm{sign}(a)|ab|+c$，quad 版 $y=(ab)(ab+1)+c$）、上下文依赖系数 $y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$、多步级联 $u=ab,\ v=u+c,\ y=vd$、以及含两个零系数噪声特征且带输入列重排对照的 $y=ab+c+0\cdot n_1+0\cdot n_2$。此外，本文的均值差 Task Vector / 激活 steering 干预借自上述工作的后续扩展 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917）的 Appendix G 协议，并被扩展到全部 6 个任务上。
 
 在实验流程上，每个任务都使用 20 个数据生成种子，逐阶段（共 17 个前向节点）和逐 Token 做线性探针，同时用原始输入上的线性与全二次预测作为基线参照；为检验结论是否依赖某一次具体拟合，我们对 20 次独立拟合做了 4 折分组交叉验证，分别考察同一拟合内的拟合效果、把组内拟合合并后的表现，以及拿到未见拟合上的跨拟合迁移，并记录了逐拟合的吻合程度和权重余弦。之后我们还在 `L0/L2/L5/LN` 四个位置做了均值差 task vector 与激活 steering 干预，以 `b=0` 的加性查询作为对照，并加入随机方向、打乱方向和反向方向等控制。最主要的结果可以按下面五个问题来概括：
 
 **阶段代号说明**：`E0` 是输入嵌入层（`x_embed`）；`FD1–FD3` 是特征分布嵌入模块（`feature_distribution_embedder`）的三层；`CA1–CA3` 是列聚合模块（`column_aggregator`）的各阶段，其中 `CA1`、`CA2` 是两个聚合 block，`CA3` 是聚合后的输出层归一化；`L0–L8` 是 ICL 部分，其中 `L0` 是第一个 ICL block 的输入，`L1–L8` 是 8 个 ICL block 各自的输出（因此 `L2` 指第二个 ICL block 的输出）；`LN` 是最终输出层归一化（`output_norm`）。
 
-1. **原论文核心结论的复现情况与差异**
-   - **研究目的**：原论文的实验目的，是在合成算术任务（如 $y=ab+c$）上通过逐层线性探针、Token 级定位和跨拟合分析，检验 TabPFN 是否会在内部表征中逐步形成可线性读出的中间计算量（如乘积 $a\cdot b$），以及这些计算信号出现在哪些层、哪些 Token 上、是否具有跨上下文的一致性。我们这次则是在 `TabPFN-3.5-fast` 上跑同一套分析，核对我们的结果究竟复现了原论文 *TabPFN Through The Looking Glass*（Gupta et al., arXiv:2601.08181）中的哪些核心结论，又有哪些地方和原论文的表述不完全一致、需要补充前提条件。
-   - **实验设计**：以原论文分析表格基础模型内部表征的框架为蓝本，在合成任务 $y = ab + c$ 上复现了几个关键分析维度：
+**两篇参考论文的分工与联系**：本报告主要复现和扩展的是 *TabPFN Through The Looking Glass: An Interpretability Study of TabPFN and Its Internal Representations*（Aviral Gupta, Armaan Sethi, Dhruv Kumar，arXiv:2601.08181，下文简称 TTLG）的线性探针协议，包括逐层/逐 Token 探测、跨拟合检验，以及该文中的线性系数探针和 Logit Lens 分析。另一篇 *Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Atharva Gupta, Dhruv Kumar, Murari Mandal, Saurabh Deshpande，arXiv:2606.12917，FMSD @ ICML 2026 workshop，下文简称 WCL）可以看作对 TTLG 的扩展：它把问题从“表征里能读出什么”推进到“哪部分计算真正起作用”，用 activation patching、消融和注意力熵做因果定位，并在 Appendix G 中提出对比式激活 steering 协议，也就是本报告中均值差 Task Vector 干预的来源。两篇论文共享作者 Dhruv Kumar，但研究对象不同：TTLG 使用的是 TabPFN v2，WCL 使用的是 TabPFN-2.5（`tabpfn==6.3.1`，18 层），而本报告统一在 `TabPFN-3.5-fast` 上运行。本报告没有复现 WCL 的注意力头消融和 activation patching 部分，只借用了其 Appendix G 的 steering 协议并加以扩展；因此，下文凡涉及“中间量在哪个阶段变得线性可读、Token 共现和跨拟合一致性”的结论针对的是 TTLG，凡涉及“均值差 Task Vector / steering”的设计、结果与警示针对的是 WCL Appendix G。
+
+1. **主论文（TTLG）核心结论的复现情况与差异**
+   - **研究目的**：TTLG 的实验目的，是在合成算术任务（如 $y=ab+c$）上通过逐层线性探针、Token 级定位和跨拟合分析，检验 TabPFN 是否会在内部表征中逐步形成可线性读出的中间计算量（如乘积 $a\cdot b$），以及这些计算信号出现在哪些层、哪些 Token 上、是否具有跨上下文的一致性。我们这次则是在 `TabPFN-3.5-fast` 上跑同一套分析，核对我们的结果究竟复现了 TTLG 中的哪些核心结论，又有哪些地方和它的表述不完全一致、需要补充前提条件。
+   - **实验设计**：以 TTLG 分析表格基础模型内部表征的框架为蓝本，在合成任务 $y = ab + c$ 上复现了几个关键分析维度：
      1. **逐层线性探测**：在网络从嵌入层 `E0` 到特征分布嵌入 `FD1–FD3`、列聚合 `CA1–CA3`，再到上下文学习层 `L0–L8` 和 `LN` 共 17 个位置上挂钩子，用正则化线性回归（Ridge）测试能不能把中间乘积 $ab$ 和最终目标 $y$ 读出来；
      2. **逐 Token 定位**：分别在单个特征列 Token 和 8 个 CLS Token 上做探针，看中间乘积信号最先落在哪一列、怎么流向全局表征；
      3. **跨拟合迁移测试**：在 20 个各自独立的上下文/查询集拟合（fit）之间做 4 折分组交叉验证，检验在一个拟合上学到的线性探针，直接拿到没见过的新拟合上还能不能用；
-     4. **均值差 Task Vector 干预（对应原论文 Appendix G 风格）**：对比正常输入和把 $b$ 设成 `0` 的加性对照输入，算出两者的激活均值差并注入到 `L0/L2/L5/LN` 等层，看能不能把模型的预测往乘性结果的方向拉回去。
+     4. **均值差 Task Vector 干预（借用 WCL 的 Appendix G 协议）**：WCL 在 TabPFN-2.5 上把“乘法 batch”和“把 $b$ 设成 `0` 的加性 batch”之间的激活均值差当作 task vector 注入残差流，用来检验乘性计算能否被这个方向因果地恢复；我们在 `TabPFN-3.5-fast` 上移植该协议，在 `L0/L2/L5/LN` 等层做注入，看能不能把模型的预测往乘性结果的方向拉回去。
    - **现象**：
      - 在 `y = ab + c` 基线上，逐层探测呈现清晰的三段式变化：`E0` 几乎读不出 $ab$（$R^2 \approx -0.012$），`FD1` 跳升到 `0.596`，`FD2` 到 `0.839`，`CA1/CA2` 到 `0.929/0.971`，进入 ICL 层后稳定在 `0.989–0.995`；
      - 在 Token 分布上，`FD1` 的 $ab$ 信号只出现在同时包含 $a$ 和 $b$ 的 Token 上（如 `col2={a,b,fp}`），随后在 `CA1–CA2` 从特征 Token 汇流到 8 个 CLS Token；
      - 跨拟合测试中，早期 `FD1–CA2` 的跨拟合原始 $R^2$ 大多是负值（存在明显的拟合级偏移和尺度差异），要到 `L2` 之后才稳步恢复到 `0.957–0.978`；
-     - 在均值差 Task Vector 干预上，基线 `ab+c` 验证集多半选出 $\alpha=0$ 或 `0.2`，测试集 MSE 改善只有约 `+0.12%`，基本和采样噪声差不多。
+     - 在均值差 Task Vector 干预上（WCL Appendix G 协议），基线 `ab+c` 在 `TabPFN-3.5-fast` 上验证集多半选出 $\alpha=0$ 或 `0.2`，测试集 MSE 改善只有约 `+0.12%`，基本和采样噪声差不多。WCL 原文在 TabPFN-2.5 上也只做了乘法这一个任务，得到的同样是否定结果：验证集选出的 $\alpha$ 下测试 MSE 改善约 `+0.0%`、recovery 约 `-0.8%`，作者将其概括为方向跨划分一致（train–val 余弦 `0.71`）但干预无效。
    - **结论**：
-     - **与原论文一致的地方**：中间交互量确实是在前向传播中逐步变得线性可读的；早期表征满足 `{a,b}` 共现约束，并在列聚合阶段完成向全局表征（CLS）的汇聚；早期单次拟合里“能线性读出”并不等同于跨上下文稳定的统一方向，较深层 ICL 表征的跨拟合一致性要好得多。
-     - **不一致或需要修正的地方**：第一，“`FD1` 就完成了乘法”不能当成普遍结论（在更复杂的 `C=6` 噪声任务或级联任务中会被推迟，详见第 2 点）；第二，我们在基线及多个无捷径任务上并没有复现出均值差 steering 的显著因果增益，反而在带隐藏项的任务上发现了条件均值混杂（详见第 5 点），这说明在不同模型版本（`TabPFN-3.5-fast` 与原论文使用的版本）或不同任务设定下，steering 的有效性需要更严格的对照基线来把关。此外，原论文中的部分线性系数实验和 Logit Lens 分析，本轮报告尚未展开。
+     - **与 TTLG 一致的地方**：中间交互量确实是在前向传播中逐步变得线性可读的；早期表征满足 `{a,b}` 共现约束，并在列聚合阶段完成向全局表征（CLS）的汇聚；早期单次拟合里“能线性读出”并不等同于跨上下文稳定的统一方向，较深层 ICL 表征的跨拟合一致性要好得多。
+     - **与 TTLG 不一致或需要修正的地方**：第一，“`FD1` 就完成了乘法”不能当成普遍结论（在更复杂的 `C=6` 噪声任务或级联任务中会被推迟，详见第 3 点）；第二，TTLG 中的部分线性系数实验和 Logit Lens 分析，本轮报告尚未展开。
+     - **关于 WCL Appendix G 的 steering 结果**：在基线 `ab+c` 以及 `context_coeff`、`cascade`、`noise` 等没有条件均值捷径的任务上，我们在 `TabPFN-3.5-fast` 上没有看到超出噪声底的因果增益，这一点与 WCL 在 TabPFN-2.5 上的否定结论一致（详见第 5 点）。不同的地方在于，我们扩展到带隐藏项的 `hidden_abs` 和 `hidden_quad` 后，看到了 `29–35%` 的大幅验证集增益，但进一步检查发现这可以用 `b=0` 加性查询下可见的条件均值捷径（$c-0.798a$ / $c+a^2$）解释，不能当作样本级的因果恢复。这说明在不同模型版本（TTLG 用 TabPFN v2，WCL 用 TabPFN-2.5，我们用 `TabPFN-3.5-fast`）或不同任务设定下，steering 的有效性需要更严格的对照基线来把关。
 
 2. **跨算术公式的中间量学习机制是否可复现**
    - **研究目的**：如果只盯着最简单的 $y = ab + c$ 看，很容易怀疑我们看到的规律只是这一个公式的巧合。因此把任务扩展到另外 5 个结构各不相同的算术变体上，看看模型内部组织和学习中间量的套路是不是一套普遍机制。
@@ -53,12 +56,12 @@
      - 在跨拟合迁移（拿一个拟合上训练的探针去测没见过的拟合）上，三个量恢复变好的先后顺序是：$v$ 最早恢复，其次是 $u$，最后才是 $y$（例如到 `L2` 时，三者的跨拟合表现各有先后，且早期 $v$ 的组内相关性一直高于 $u$）。
    - **结论**：多步级联计算在模型内部并不是一蹴而就的。`CA` 阶段能读出的一半 $y$ 信号主要来自低阶局部项（$cd$），真正完整的三步交互（$abd + cd$）要推迟到 `L1–L2` 才在线性子空间里成形；同时，不同中间量在跨上下文拟合时的对齐速度也不一致，早期 $v$ 之所以表现得更“稳”，很大程度上是因为它包含了线性可读的 $c$。
 
-5. **上下文系数、噪声特征与 Task Vector 干预带来的方法学警示**
-   - **研究目的**：最后把三个关键的控制与干预实验合起来追问：第一，当乘法系数随上下文变化时，模型算的是“跨上下文不变的裸 $ab$”还是“带着系数缩放的输出贡献”？第二，塞进没用的噪声特征，模型会不会在表征里把它们直接过滤掉？第三，用均值差 Task Vector 做 steering 干预，在测试集上看到的 MSE 改善到底是不是真正的因果证据？
+5. **上下文系数、噪声特征与 Task Vector 干预（WCL Appendix G 协议）带来的方法学警示**
+   - **研究目的**：最后把三个关键的控制与干预实验合起来追问：第一，当乘法系数随上下文变化时，模型算的是“跨上下文不变的裸 $ab$”还是“带着系数缩放的输出贡献”？第二，塞进没用的噪声特征，模型会不会在表征里把它们直接过滤掉？第三，按照 WCL Appendix G 的均值差 Task Vector 做 steering 干预，在测试集上看到的 MSE 改善到底是不是真正的因果证据？
    - **实验设计**：分别在三个任务上做针对性设计：
      1. 在 `context_coeff`（$y=\alpha_{\text{ctx}}(ab)+\beta_{\text{ctx}}c$）中，让 20 个拟合各自拥有不同的系数 $(\alpha_{\text{ctx}}, \beta_{\text{ctx}})$，重点对比“裸 $ab$”“$\alpha ab$”和“$y$”的跨拟合迁移能力；
      2. 在 `noise` 任务中，同时探测零系数特征 $n_1, n_2$ 在各层的线性可读性，并对比原序与列重排的表现；
-     3. 在全部 6 个任务上统一做均值差 steering 实验：用 3 组随机种子各运行一遍，种子对 `(model_seed, steering_seed)` 分别为 `(42,43)、(43,44)、(44,45)`；把 $b=0$ 的加性查询作为 baseline，在验证集挑注入强度 $\alpha$，在测试集看 MSE 改善幅度，并与随机、打乱、反向等对照方向以及理论条件均值上限比较。
+     3. 在全部 6 个任务上统一执行 WCL Appendix G 的均值差 steering 协议：WCL 原文在 TabPFN-2.5 上只对乘法任务 $y=ab+c$ 做了这一个实验，我们把它移植到 `TabPFN-3.5-fast` 并扩展到全部 6 个任务；用 3 组随机种子各运行一遍，种子对 `(model_seed, steering_seed)` 分别为 `(42,43)、(43,44)、(44,45)`；把 $b=0$ 的加性查询作为 baseline，在验证集挑注入强度 $\alpha$，在测试集看 MSE 改善幅度，并与随机、打乱、反向等对照方向以及理论条件均值上限比较。
    - **现象**：
      - **上下文系数方面**：在 `L2` 做跨拟合迁移时，裸 $ab$ 的 $R^2$ 只有 `0.454`，但乘上系数的 $\alpha ab$ 能达到 `0.785`，最终 $y$ 更是达到 `0.856`（到了 `L7` 分别为 `0.684 / 0.893 / 0.923`）；
      - **噪声特征方面**：从 `E0` 到 `L7`，线性探针测出 $n_1, n_2$ 的可读性一直保持在约 `1.000`（到 `L8/LN` 才轻微降到 `0.977–0.996`），但 `FD` 阶段依然只在 `{a,b}` 共现 Token 上形成 $ab$ 信号；
@@ -69,7 +72,7 @@
 
 ## 1. 引言
 
-表格基础模型在中小规模结构化数据上表现出接近或超越梯度提升树的上下文推理能力，但其在组合算术任务中的内部计算仍不透明。Gupta et al. 的研究框架提示：在早期层中，线性探针可以读出中间乘积 $a\cdot b$，Token 级探针揭示 `{a,b}` 共现约束，而跨拟合分析区分“拟合特异坐标对齐”与“跨支持集不变的任务子空间”。本文在基线 $y=ab+c$ 上补齐了 task vector 部分，并按用户给定的五类机制变体各建独立目录、执行同一套实验，以回答以下问题：
+表格基础模型在中小规模结构化数据上表现出接近或超越梯度提升树的上下文推理能力，但其在组合算术任务中的内部计算仍不透明。主论文 TTLG（Gupta et al., arXiv:2601.08181）的研究框架提示：在早期层中，线性探针可以读出中间乘积 $a\cdot b$，Token 级探针揭示 `{a,b}` 共现约束，而跨拟合分析区分“拟合特异坐标对齐”与“跨支持集不变的任务子空间”。其后续扩展 WCL（Gupta et al., arXiv:2606.12917）进一步用 activation patching、注意力头消融和注意力熵做因果定位，并在 Appendix G 中提出对比式激活 steering 协议，用均值差 task vector 检验乘法方向是否具有因果作用。本文的主要复现对象是 TTLG 的探针与跨拟合流程（模型换成 `TabPFN-3.5-fast`），同时在基线 $y=ab+c$ 上补齐 WCL Appendix G 的 task vector 部分，并把该协议扩展到全部六条公式，以回答以下问题：
 
 - 当中间量被隐藏、抵消或变为二次/多步级联时，中间量/最终输出的表征在哪个阶段、哪些 Token 上出现，是否能与最终输出解耦？
 - 当系数随上下文（支持集）变化时，模型是否仍共享同一个 $ab$ 线性子空间，还是主要在输出贡献 $\alpha ab+\beta c$ 上被调制？
@@ -128,7 +131,7 @@
 
 **跨拟合**：20 个独立拟合（DGP seed 100–119，`N_QUERY=2048`），4 折分组 CV（`group_seed=4242`）；每折用 15 个 fit 的行训练线性探针，分别在未见拟合（`cross-fit`）与同分布新行（`pooled-within`）上评估，并与单拟合内 75/25 测试（`within-fit`）比较；同时报告各拟合内部的组内预测 $\mathrm{corr}^2$、拟合级偏移 $\|\mathrm{bias}\|$ 以及原始空间 Ridge 权重跨拟合余弦。对 context_coeff，20 个 fit 各有一对不同的 $(\alpha,\beta)$。
 
-**Task vector / activation steering（Gupta 2026 Appendix G 风格）**：用 3 组随机种子各运行一遍：第 1 组 `(model_seed=42, steering_seed=43)`，第 2 组 `(43,44)`，第 3 组 `(44,45)`；独立拟合数据 2000 行（1600 context），steering batch 1024 行切 512 train / 256 val / 256 test。对比乘性 batch $X$ 与加性 batch $X_{\text{add}}$（令 $b=0$，其余特征不变），`target_y = y(X)`、`baseline_y = y(X_add)`；在 train 上计算 $\delta=\mathrm{mean}_i h(X_i)-\mathrm{mean}_i h(X_{\text{add},i})$；对查询行（仅查询行）在 site 处注入 $\alpha\delta$，$\alpha\in\{0,0.1,0.2,0.5,1,1.5,2,3,5,10\}$，在 val 上按 MSE 改善最大选择 $\alpha$，在 test 上报告该 $\alpha$ 的 MSE 改善百分比 `mse_impr=100*(baseline_mse-steered_mse)/baseline_mse` 与逐样本恢复率 `recovery=mean((steered_y-baseline_y)/(target_y-baseline_y))`（仅 $|\mathrm{gap}|>10^{-6}$）及 `gap>0.2` 子集恢复率；site 为 `L0`（`icl_blocks[0]` 输入 1024 维残差）、`L2`、`L5`（对应 block 输出）与 `LN`（`output_norm` 输出）。对照为同范数 random 方向、按行打乱的 shuffled $\delta$、负方向 $-\delta$。几何量包括 $\delta$ 的 train–val 余弦、$\|\delta\|$、逐样本差范数中位数 `psm_med` 及 collapse 比 `psm_med/||δ||`。
+**Task vector / activation steering（来自 WCL Appendix G 的协议）**：该协议借自 *Where Computation Lives Inside TabPFN*（Gupta et al., arXiv:2606.12917）Appendix G 的对比式激活 steering 实验。原文在 TabPFN-2.5（`tabpfn==6.3.1`，18 层）上只针对 $y=a\cdot b+c$ 一个任务，把乘法 batch 与 $b=0$ 的加性 batch 的激活均值差 $\delta$ 注入 Layer 0 残差流，在 train 512 / val 256 / test 256 的划分上得到“方向一致但干预无效”的结论（验证集选出的 $\alpha$ 下 test MSE 改善约 `+0.0%`、recovery 约 `-0.8%`，train–val 方向余弦 `0.71`）。我们移植到 `TabPFN-3.5-fast` 并扩展到全部 6 个任务：用 3 组随机种子各运行一遍：第 1 组 `(model_seed=42, steering_seed=43)`，第 2 组 `(43,44)`，第 3 组 `(44,45)`；独立拟合数据 2000 行（1600 context），steering batch 1024 行切 512 train / 256 val / 256 test。对比乘性 batch $X$ 与加性 batch $X_{\text{add}}$（令 $b=0$，其余特征不变），`target_y = y(X)`、`baseline_y = y(X_add)`；在 train 上计算 $\delta=\mathrm{mean}_i h(X_i)-\mathrm{mean}_i h(X_{\text{add},i})$；对查询行（仅查询行）在 site 处注入 $\alpha\delta$，$\alpha\in\{0,0.1,0.2,0.5,1,1.5,2,3,5,10\}$，在 val 上按 MSE 改善最大选择 $\alpha$，在 test 上报告该 $\alpha$ 的 MSE 改善百分比 `mse_impr=100*(baseline_mse-steered_mse)/baseline_mse` 与逐样本恢复率 `recovery=mean((steered_y-baseline_y)/(target_y-baseline_y))`（仅 $|\mathrm{gap}|>10^{-6}$）及 `gap>0.2` 子集恢复率；site 为 `L0`（`icl_blocks[0]` 输入 1024 维残差）、`L2`、`L5`（对应 block 输出）与 `LN`（`output_norm` 输出）。对照为同范数 random 方向、按行打乱的 shuffled $\delta$、负方向 $-\delta$。几何量包括 $\delta$ 的 train–val 余弦、$\|\delta\|$、逐样本差范数中位数 `psm_med` 及 collapse 比 `psm_med/||δ||`。
 
 ---
 
@@ -422,7 +425,7 @@ Task vector：校验 full test R² $0.999$，加性预测对控制目标的 MSE 
 
 4. **跨拟合结果提醒我们不能把单次拟合的高分当成稳定方向。** 在 context_coeff 中看得最清楚：`L2` 上裸 `ab` 的跨拟合迁移只有 `0.454`，而带系数的 $\alpha ab$ 为 `0.785`，最终 `y` 为 `0.856`。在所有任务里，`y` 的跨拟合表现通常好于 `ab`，因为 `y` 中包含线性可读的 `c` 或 `cd` 分量。级联任务的恢复顺序是先 `v`（主要包含 `c`），再 `u`，最后 `y`；hidden_quad 恢复得最晚（`L2` 时 `ab` 为 `0.648`，到 `L4` 之后才到 `0.866`）。另外，所有公式的 Ridge 权重余弦都偏低（约 `0.04–0.51`），因此不能用它来判断子空间是否不变。
 
-5. **Task vector 给出的最清晰信息是一条方法学警示。** 不同种子下均值差方向本身非常稳定（`L0–L5` 余弦 `0.98–0.995`），但只有带加性条件均值捷径的 hidden_abs 和 hidden_quad 在验证集上获得大幅 MSE 改善，而且随机对照方向在较大 $\alpha$ 下也能获得类似改善；另外四个没有捷径的任务在验证集上都选 $\alpha=0$ 或接近 0，测试集没有超出噪声底的收益。`LN` 注入在所有公式上几乎都没有效果。若要检验 hidden 系列是否真的恢复了因果计算，必须把对照基线换成条件均值（$c-0.798a$ / $c+a^2$），或者设计一个条件均值为零、不会泄漏隐藏信息的任务。
+5. **Task vector（WCL Appendix G 协议）给出的最清晰信息是一条方法学警示。** 不同种子下均值差方向本身非常稳定（`L0–L5` 余弦 `0.98–0.995`），但只有带加性条件均值捷径的 hidden_abs 和 hidden_quad 在验证集上获得大幅 MSE 改善，而且随机对照方向在较大 $\alpha$ 下也能获得类似改善；另外四个没有捷径的任务在验证集上都选 $\alpha=0$ 或接近 0，测试集没有超出噪声底的收益。`LN` 注入在所有公式上几乎都没有效果。若要检验 hidden 系列是否真的恢复了因果计算，必须把对照基线换成条件均值（$c-0.798a$ / $c+a^2$），或者设计一个条件均值为零、不会泄漏隐藏信息的任务。
 
 ---
 
@@ -438,7 +441,7 @@ Task vector：校验 full test R² $0.999$，加性预测对控制目标的 MSE 
 
 4. **跨拟合的方差和评价指标需要谨慎解读。** 4 折分组交叉验证的折数较少；早期原始跨拟合 $R^2$ 会受到较大的 $\|\mathrm{bias}\|$ 影响，因此应当把组内 $\mathrm{corr}^2$ 和 $\|\mathrm{bias}\|$ 结合起来看。在高维相关表示下，Ridge 权重并不唯一，权重余弦不可靠。hidden_quad 的 `E0` 均值还会受到个别 LOOCV 外推异常 seed 的影响（报告中同时给出了中位数），而且它的目标含四次项 $a^2b^2$，分布重尾，测试 MSE 的方差也大。
 
-5. **Task vector 的统计功效和混杂因素有限。** 我们只用了 3 组随机种子各运行一遍，每组 256 条测试样本；noise 任务中 $\alpha=0$ 的重复运行显示，测试 MSE 改善指标本身就有约 $\pm1\%$ 的噪声底。hidden_abs 和 hidden_quad 在验证集上的大幅改善与加性查询下的条件均值理论上限（31.8%/30%）混在一起，无法分开。`LN` 和较深位置的注入没有实际效果。这些结果并不能说明“不存在任何因果方向”，只能说明均值差方向在没有捷径的任务上没有被验证集选出来，而 hidden 系列需要专门设计对照基线。
+5. **Task vector 的统计功效和混杂因素有限。** 我们只用了 3 组随机种子各运行一遍，每组 256 条测试样本；noise 任务中 $\alpha=0$ 的重复运行显示，测试 MSE 改善指标本身就有约 $\pm1\%$ 的噪声底。hidden_abs 和 hidden_quad 在验证集上的大幅改善与加性查询下的条件均值理论上限（31.8%/30%）混在一起，无法分开。`LN` 和较深位置的注入没有实际效果。这些结果并不能说明“不存在任何因果方向”，只能说明均值差方向在没有捷径的任务上没有被验证集选出来，而 hidden 系列需要专门设计对照基线。WCL 原文也只用了一个任务（$y=ab+c$）和一种方向估计器（mean-diff），并明确把 Appendix G 的结果标为初步结论。
 
 ### 4.2 后续工作
 

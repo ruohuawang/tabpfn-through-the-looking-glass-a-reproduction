@@ -22,7 +22,7 @@
 - 原始输入基线：OLS 线性 `[a,b,c]` 与全二次项（含 `ab`、`a²` 等，作为构造上的上界对照）。
 - Token 级探针：`E0/FD1–FD3` 逐列 token，`CA1/CA2` 逐 CLS0–7 与 feature token，`CA3` 逐 CLS。
 - 跨拟合：20 个独立拟合（DGP seed 100–119，`N_QUERY=2048`），4 折分组 CV（`group_seed=4242`），对 `ab` 与 `y` 计算 within-fit / pooled-within / cross-fit R²、组内 `corr²`、`|bias|`，以及跨拟合原始空间探针权重余弦。
-- Task vector / steering：Gupta 2026 Appendix G 协议；用 3 组随机种子各运行一遍，种子对为 `(model_seed, steering_seed)=(42,43),(43,44),(44,45)`；乘性 batch `X` vs 加性 batch `X_add`（`b=0`），`target_y=y(X)`、`baseline_y=y(X_add)=c`；`δ = mean[h(X)] − mean[h(X_add)]`（train 512），`α∈{0,0.1,0.2,0.5,1,1.5,2,3,5,10}` 在 val 256 上按最大 MSE 改善选择，test 256 报告；注入 `L0`（`icl_blocks[0]` 输入，1024 维，仅查询行）/`L2`/`L5`/`LN`；对照 random（同范数）、shuffled δ、负方向 −δ。
+- Task vector / steering：*Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917，下文简称 WCL）Appendix G 协议；用 3 组随机种子各运行一遍，种子对为 `(model_seed, steering_seed)=(42,43),(43,44),(44,45)`；乘性 batch `X` vs 加性 batch `X_add`（`b=0`），`target_y=y(X)`、`baseline_y=y(X_add)=c`；`δ = mean[h(X)] − mean[h(X_add)]`（train 512），`α∈{0,0.1,0.2,0.5,1,1.5,2,3,5,10}` 在 val 256 上按最大 MSE 改善选择，test 256 报告；注入 `L0`（`icl_blocks[0]` 输入，1024 维，仅查询行）/`L2`/`L5`/`LN`；对照 random（同范数）、shuffled δ、负方向 −δ。
 - 内部列序与 token 语义（`random_state=42`，C=4，`FEATURE_SHIFT_METHOD="shuffle"`）：内部列为 `[fp, c, a, b]`，token 分组为 `col0={a,c,fp}`、`col1={a,b,c}`、`col2={a,b,fp}`、`col3={b,c,fp}`。
 
 ## 2. 主结果：阶段级线性探针（20 seeds，mean ± std）
