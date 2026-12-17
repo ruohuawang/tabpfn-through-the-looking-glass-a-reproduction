@@ -39,7 +39,7 @@ python probe_ab_taskvector.py
 | 2. Probe 复杂度对照 | Ridge(LOOCV α)、OLS、弱正则 Ridge(α=1e-2)、1/2/3-hidden MLP（宽度 128）；MLP 在 10 个 seed 上跑，其余 20 个 seed |
 | 3. 阶段输入维度控制 | 原始维度 vs PCA-256 / PCA-128 vs 高斯随机投影-256（3 个投影种子均值），统一接 Ridge |
 | 4. DGP seeds 扩展 | 20 个 DGP seed（0–19）；报告 mean、std、95% CI、median、min–max、每 seed 原始值；相邻阶段配对 t 检验 |
-| 5. 原始输入基线 | `[a,b,c]` 线性；`[a,b,c,a²,b²,c²,ac,bc]`（不含 `ab`）；全二次项含 `ab`（平凡 sanity check） |
+| 5. 原始输入基线 | `[a,b,c]` 线性；`[a,b,c,a²,b²,c²,ac,bc]`（不含 `ab`）；全二次项含 `ab`（构造上的恒等校验） |
 | 6. Fingerprint 消融 | `FINGERPRINT_FEATURE=True` (C=4) vs `False` (C=3)，同一批 DGP seed，比较各阶段 + token 线性探针 |
 | 7. 表述修正 | 将“FD1 形成乘法”改为“FD1 阶段联合隐藏表示中 `ab` 的**线性可解码信号**显著增强”；见第 6 节 |
 | 8. 跨拟合 Probe | 20 个独立 fit，4-fold grouped CV 对比 within-fit / pooled-within / cross-fit；见第 5 节 |
@@ -264,7 +264,7 @@ CA1 阶段 feature token 拼接（0.918）明显强于 CLS 拼接（0.785），�
 | `[a,b,c,a²,b²,c²,ac,bc]`（不含 `ab`） | -0.0190±0.0202 | [-0.0285, -0.0095] | -0.0230 |
 | 全二次项（含 `ab`，平凡） | 1.0000±0.0000 | [1.0000, 1.0000] | 1.0000 |
 
-有限测试集上不含 `ab` 的模型 R² 略小于 0（总体不可超过 0），与理论一致：`ab` 不能由原始输入的一阶项或**不含 ab 的**二次项线性组合得到；含 `ab` 项则 R²=1 是构造上的恒等式，只作为 sanity check。这给“线性探针 R² 高”提供了必要对照：原始输入本身不存在线性可解码的 `ab`。
+有限测试集上不含 `ab` 的模型 R² 略小于 0（总体不可超过 0），与理论一致：`ab` 不能由原始输入的一阶项或**不含 ab 的**二次项线性组合得到；含 `ab` 项则 R²=1 是构造上的恒等式，只作为构造上的恒等校验。这给“线性探针 R² 高”提供了必要对照：原始输入本身不存在线性可解码的 `ab`。
 
 ---
 
@@ -326,13 +326,13 @@ CA1 阶段 feature token 拼接（0.918）明显强于 CLS 拼接（0.785），�
 
 **在 TabPFN-3.5-fast 上的适配**：
 
-- 模型：`TabPFNRegressor(model_path=..., n_estimators=1, random_state=42, device="cuda")`，Fingerprint ON；每个 replicate 用独立 DGP seed 拟合 2000 条取 80%=1600 条作 context（官方划分 `random_state=42`），steering 数据用独立 seed 1024 条切 512/256/256；
-- 3 个 replicates：`(model_seed, steer_seed) = (42,43), (43,44), (44,45)`；
+- 模型：`TabPFNRegressor(model_path=..., n_estimators=1, random_state=42, device="cuda")`，Fingerprint ON；每次运行用独立 DGP seed 拟合 2000 条取 80%=1600 条作 context（官方划分 `random_state=42`），steering 数据用独立 seed 1024 条切 512/256/256；
+- 共 3 次运行，分别使用随机种子对 `(model_seed, steering_seed) = (42,43), (43,44), (44,45)`；
 - hook 位置：主位置 `L0` 为进入 `icl_blocks[0]` 的 1024 维逐查询行展平表示（8 个 CLS token ×128 展平；等价于旧图 `L0 pre-icl0`），另扫 `L2`（`icl_blocks[1]` 输出）、`L5`（`icl_blocks[4]` 输出）、`LN`（`output_norm` 输出）；只对每条查询行加 `αδ`，context 行保持不变；`δ` 形状 `(1024,)`（与论文 2.5 的 `(4,192)` 特征-标签块表示不同）；
-- sanity 检查：full 查询预测 R² `0.99963 ± 0.00012`；additive batch 预测与 `c` 的 MSE `0.00017 ± 0.00009`（说明 `α=0` 时模型对 `b=0` 的零样本预测几乎就是 `c`）；`α=0` 走无 hook 路径；
-- 复杂度：每 replicate 约 7–8 s，3 个共 22.9 s（单 GPU RTX 4060）。
+- 基础校验：full 查询预测 R² `0.99963 ± 0.00012`；additive batch 预测与 `c` 的 MSE `0.00017 ± 0.00009`（说明 `α=0` 时模型对 `b=0` 的零样本预测几乎就是 `c`）；`α=0` 走无 hook 路径；
+- 复杂度：每次运行约 7–8 s，3 次共 22.9 s（单 GPU RTX 4060）。
 
-**几何量（3 replicates，mean ± std；`collapse = median_i||h_mult(X_i)−h_add(X_i)|| / ||δ||`）**
+**几何量（3 次运行，mean ± std；`collapse = median_i||h_mult(X_i)−h_add(X_i)|| / ||δ||`）**
 
 | 位置 | train–val 余弦 | ‖δ‖ | per-sample 差分范数中位数 | collapse (median/‖δ‖) |
 |---|---|---|---|---|
@@ -343,7 +343,7 @@ CA1 阶段 feature token 拼接（0.918）明显强于 CLS 拼接（0.785），�
 
 **Steering 结果（mean-diff δ；test 指标均在 val 选出的 α 下）**
 
-| 位置 | val 选出的 α（3 reps） | val best recovery | test recovery | test MSE improvement (%) |
+| 位置 | val 选出的 α（3 次运行） | val best recovery | test recovery | test MSE improvement (%) |
 |---|---|---|---|---|
 | L0 | [0.2, 0.0, 0.0] | −0.256 ± 0.103 | −0.119 ± 0.086 | +0.116 ± 0.178（95% CI ±0.443） |
 | L2 | [0.2, 0.0, 0.0] | −0.251 ± 0.101 | −0.106 ± 0.063 | +0.124 ± 0.176 |
@@ -355,10 +355,10 @@ L0 对照（同样在 val 选 α，test）：random 选中 α `[0.2,1.5,5.0]`，
 **解读**：
 
 1. **几何上与论文一致**：mean-diff 方向在 3.5-fast 上高度稳定，train/val 余弦在 L0–L5 达 0.976–0.993，LN 降到 0.870；`δ` 的方向可复现，不是数据噪声。
-2. **但注入没有带来稳健改善**：L0–L5/LN 的 test MSE 改善都只有约 +0.12%～+0.16%，标准差/95% CI 均覆盖 0，且 2/3 个 replicate 的 val 直接选了 `α=0`（说明在 val 上任何非零 steering 都未优于不干预）；test recovery 为负（约 −0.08 到 −0.14），与论文“consistent but impotent”的定性结论一致。L0–L5 那 0.12% 的正均值主要来自 replicate 0 在 `α=0.2` 的 +0.078% 与 replicate 1 在 `α=0` 的 +0.31%（additive 预测与 `c` 的微小偏差所致），不能解读为 steering 有效。
-3. **大 α 会发散**：L0 首个 replicate 的 test α 曲线在 α≥1 后快速恶化（α=3 时 MSE −21%，α=5 −416%，α=10 −5620%），recovery 的逐样本比值也出现重尾/符号翻转，因此图 (a)(b) 使用 symlog 纵轴，val 选择也避免了这些 α；这也说明 steering 对步长极敏感，存在大扰动导致输出失稳的风险。
+2. **但注入没有带来稳健改善**：L0–L5/LN 的 test MSE 改善都只有约 +0.12%～+0.16%，标准差/95% CI 均覆盖 0，且 3 次运行中有 2 次的 val 直接选了 `α=0`（说明在 val 上任何非零 steering 都未优于不干预）；test recovery 为负（约 −0.08 到 −0.14），与论文“consistent but impotent”的定性结论一致。L0–L5 那 0.12% 的正均值主要来自第 1 次运行（种子对 (42,43)）在 `α=0.2` 的 +0.078% 与第 2 次运行（种子对 (43,44)）在 `α=0` 的 +0.31%（additive 预测与 `c` 的微小偏差所致），不能解读为 steering 有效。
+3. **大 α 会发散**：L0 第 1 次运行（种子对 (42,43)）的 test α 曲线在 α≥1 后快速恶化（α=3 时 MSE −21%，α=5 −416%，α=10 −5620%），recovery 的逐样本比值也出现重尾/符号翻转，因此图 (a)(b) 使用 symlog 纵轴，val 选择也避免了这些 α；这也说明 steering 对步长极敏感，存在大扰动导致输出失稳的风险。
 4. **与论文的数值差异**：论文报告 2.5 上 per-sample 差分平均后范数约 300× 塌缩，本实验按 `median_i||Δ_i||/||δ||` 定义只观察到 2.1–6.5×，两者的模型版本、hook 位置、表示粒度与塌缩定义不同，不宜直接比较；可确认的是“方向一致性高、注入效果近零”这一结论。
-5. **范围限制**：只测了 mean-diff 一个方向估计器（没有测 PCA/linear-probe 方向、多层 residual 叠加或 attention 头级 hook），单个任务 `y=a·b+c`，3 个 replicate；因此不能据此断言“所有 steering 方向都无效”，只能说明在这个 3.5-fast 单权重组、L0/L2/L5/LN 的 mean-diff 注入下未观察到可靠恢复。其他公式文件夹中的 task-vector 实验按同一脚本与协议复刻，结果见各文件夹文档。
+5. **范围限制**：只测了 mean-diff 一个方向估计器（没有测 PCA/linear-probe 方向、多层 residual 叠加或 attention 头级 hook），单个任务 `y=a·b+c`，共 3 次运行；因此不能据此断言“所有 steering 方向都无效”，只能说明在这个 3.5-fast 单权重组、L0/L2/L5/LN 的 mean-diff 注入下未观察到可靠恢复。其他公式文件夹中的 task-vector 实验按同一脚本与协议复刻，结果见各文件夹文档。
 
 ---
 
@@ -376,7 +376,7 @@ L0 对照（同样在 val 选 α，test）：random 选中 α `[0.2,1.5,5.0]`，
 6. **Fingerprint 消融**：FP ON/OFF 预测 R² 几乎相同（0.9987 vs 0.9988），FP OFF 在 FD2 及之后可解码性甚至略高（FD2 0.912 vs 0.839）；但 C 从 4 变 3 同时改变 token 分组覆盖，只能描述性报告，不能归因于 fingerprint 的语义信息。FD1 FP OFF 的均值被 1 个极端外推 seed（−3.639）拖低，必须同时看 median 0.443。
 7. **显著性/不确定性**：20 seeds 下早期各阶段提升均为 20/20 正向且配对检验 p<1e-7；后期 L2 以后差异在 0.001 量级，部分小幅显著回落（L7→L8、L8→LN），实际意义有限。所有 mean/std/CI/median/每 seed 原始值见 JSON。
 8. **跨拟合稳健性（第 5 节）**：FD1–CA2 的线性 `ab` 方向具有明显 fit 依赖：单个全局探针在 pooled-within 下已低于 within-fit，在全新 fits 上 raw R² 因 fit 级偏移而大幅为负（per-fit corr² 0.40–0.78 表明方向信息部分保留）；L2 之后 cross-fit 迁移近乎无损（raw R² 0.96–0.98，corr² 0.97–0.99，|bias| ≤0.10）。即“早期线性可解码”更像 per-fit 重对齐，**越往 ICL 中后期，`a·b` 的线性表示越 fit 共享/稳定**。
-9. **Task vector / steering（第 5.5 节）**：按 Gupta 2026 Appendix G 在 3.5-fast 上构造 mean-diff 方向 `δ = E[h(X_mult)] − E[h(X_add)]` 并在查询行注入。方向几何高度可复现（L0–L5 train/val 余弦 0.976–0.993，LN 0.870），但注入没有可靠恢复：val 在 2/3 replicates 选中 `α=0`，test MSE 改善仅 +0.12%～+0.16%（95% CI 均跨 0），test recovery 为负（−0.08～−0.14），与随机/打乱/`−δ` 对照同样平坦，且 `α≥3` 会使输出发散。这与论文在 TabPFN-2.5 上“consistent but impotent”的定性结论一致；但这只是单一方向估计器（mean-diff）与单任务的初探，不能推广为“所有因果方向都无效”。
+9. **Task vector / steering（第 5.5 节）**：按 Gupta 2026 Appendix G 在 3.5-fast 上构造 mean-diff 方向 `δ = E[h(X_mult)] − E[h(X_add)]` 并在查询行注入。方向几何高度可复现（L0–L5 train/val 余弦 0.976–0.993，LN 0.870），但注入没有可靠恢复：val 在 3 次运行中的 2 次选中 `α=0`，test MSE 改善仅 +0.12%～+0.16%（95% CI 均跨 0），test recovery 为负（−0.08～−0.14），与随机/打乱/`−δ` 对照同样平坦，且 `α≥3` 会使输出发散。这与论文在 TabPFN-2.5 上“consistent but impotent”的定性结论一致；但这只是单一方向估计器（mean-diff）与单任务的初探，不能推广为“所有因果方向都无效”。
 
 ---
 
@@ -390,7 +390,7 @@ L0 对照（同样在 val 选 α，test）：random 选中 α `[0.2,1.5,5.0]`，
 - **DGP 范围**：只测 `a,b,c iid N(0,1)`、`y=a·b+c`；未测相关特征、非高斯/重尾、离散特征、其他公式族。
 - **Fingerprint 消融混杂**：C=4→3 同时改变 token 分组覆盖；要单独研究 fingerprint 信息，需要固定 C 或在相同分组下替换/置零 fingerprint 列（后续可做）。
 - **FD1 FP OFF 极端外推**：已如实报告并保留原始值；若需更稳的均值估计，可考虑 α 选择加入 1-SE 规则或对极端测试行做 winsorize/报告 trimmed mean，但本轮不改主协议以免破坏与基线的可比性（已有 median/IQR 与 min/max 供判断）。
-- **Task vector 范围（第 5.5 节）**：只测了 mean-diff 一个方向估计器与 `y=a·b+c` 单任务；recovery 的逐样本比值在 `|gap|` 很小时呈重尾，需同时看 MSE improvement；只测 L0/L2/L5/LN 四个 hook 点与单层单方向注入，未测 PCA/linear-probe 方向、多头/多层叠加、attention 头级 hook 或 KV cache 干预；3 个 replicates 的 95% CI 不足以排除 ±0.4% 量级的微小效应，但可排除论文语境下的大幅恢复。
+- **Task vector 范围（第 5.5 节）**：只测了 mean-diff 一个方向估计器与 `y=a·b+c` 单任务；recovery 的逐样本比值在 `|gap|` 很小时呈重尾，需同时看 MSE improvement；只测 L0/L2/L5/LN 四个 hook 点与单层单方向注入，未测 PCA/linear-probe 方向、多头/多层叠加、attention 头级 hook 或 KV cache 干预；3 次运行的 95% CI 不足以排除 ±0.4% 量级的微小效应，但可排除论文语境下的大幅恢复。
 
 ---
 

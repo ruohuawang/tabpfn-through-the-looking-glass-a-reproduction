@@ -13,7 +13,7 @@
 
 ## 1. 协议
 
-与 abs 版相同：20 seeds（`N_CONTEXT=512`，`N_QUERY=2048`，75/25 probe 切分，LOOCV Ridge，17 阶段）；目标为 `ab`、`f`、`y`（辅助 `a,b,c`，对照 `shuffled`）；token 级（E0/FD1–3 列 token、CA1–2 CLS+feature token、CA3 CLS）、raw OLS 线性/全二次基线、20-fit 4 折分组 cross-fit（`ab`、`y`，含组内 `corr²` 与跨拟合权重余弦）、3-rep task vector（`b=0` additive batch；`L0/L2/L5/LN`；random/shuffled/negative 对照）。
+与 abs 版相同：20 seeds（`N_CONTEXT=512`，`N_QUERY=2048`，75/25 probe 切分，LOOCV Ridge，17 阶段）；目标为 `ab`、`f`、`y`（辅助 `a,b,c`，对照 `shuffled`）；token 级（E0/FD1–3 列 token、CA1–2 CLS+feature token、CA3 CLS）、raw OLS 线性/全二次基线、20-fit 4 折分组 cross-fit（`ab`、`y`，含组内 `corr²` 与跨拟合权重余弦）、task vector（用 3 组随机种子各运行一遍；`b=0` additive batch；`L0/L2/L5/LN`；random/shuffled/negative 对照）。
 
 列语义（C=4，内部列序 `[fp,c,a,b]`）：`col0={a,c,fp}`、`col1={a,b,c}`、`col2={a,b,fp}`、`col3={b,c,fp}`。
 
@@ -120,9 +120,9 @@
 
 ## 5. Task vector / activation steering
 
-协议同 abs 版：3 replicates，`X` vs `X_add`（`b=0`），`target_y=y(X)`，`baseline_y=y(X_add)=c`。
+协议同 abs 版：用 3 组随机种子各运行一遍（种子对 `(42,43)、(43,44)、(44,45)`），`X` vs `X_add`（`b=0`），`target_y=y(X)`，`baseline_y=y(X_add)=c`。
 
-**Sanity**：full test R² `0.998 ± 0.000`；additive 预测对 `c` 的 MSE `0.000 ± 0.000`；additive 预测对 full target 的 MSE `6.552 ± 2.458`；`target_mse_gap` `6.555 ± 2.457`（`y=m²+m+c` 方差大，样本间 `a²b²` 重尾）。
+**基础校验**：full test R² `0.998 ± 0.000`；additive 预测对 `c` 的 MSE `0.000 ± 0.000`；additive 预测对 full target 的 MSE `6.552 ± 2.458`；`target_mse_gap` `6.555 ± 2.457`（`y=m²+m+c` 方差大，样本间 `a²b²` 重尾）。
 
 **几何量（mean ± std）**
 
@@ -142,16 +142,16 @@
 | L5 | [2.0, 2.0, 3.0] | +29.21 ± 2.71 | +17.37 ± 13.13 | −6.362 ± 6.452 | 0.195 ± 0.296 |
 | LN | [1.0, 1.0, 1.5] | +0.30 ± 0.16 | +0.66 ± 0.29 | −0.047 ± 0.077 | 0.002 ± 0.004 |
 
-L0 对照（test）：random 选中 α `[0,10,10]`，MSE `+9.71 ± 16.42%`（rep1 单独 +28.67%，rep0/rep2 0.07%/0.38%）；shuffled 选中 `[5,5,10]`，MSE `+0.81 ± 21.39%`（rep1 +23.5%，rep2 −19.0%）；negative 选中 `[0,0,0]`，`+0.06 ± 0.04%`。LN 对照：random `+1.54 ± 2.74%`、shuffled `−3.39 ± 5.95%`、negative `−0.86 ± 11.65%`。
+L0 对照（test）：random 选中 α `[0,10,10]`，MSE `+9.71 ± 16.42%`（种子对 (43,44) 单独 +28.67%，种子对 (42,43)/(44,45) 为 0.07%/0.38%）；shuffled 选中 `[5,5,10]`，MSE `+0.81 ± 21.39%`（种子对 (43,44) +23.5%，种子对 (44,45) −19.0%）；negative 选中 `[0,0,0]`，`+0.06 ± 0.04%`。LN 对照：random `+1.54 ± 2.74%`、shuffled `−3.39 ± 5.95%`、negative `−0.86 ± 11.65%`。
 
 ![Task-vector steering (hidden_quad)](../figures/fig_hidden_quad_taskvector.png)
 
-**逐 replicate（L0 mean-diff）**：rep0 val +32.3% / test +7.3%（recovery −0.43）；rep1 val +30.3% / test +29.1%（recovery −0.27）；rep2 val +41.1% / test +19.1%（recovery −3.77）。val 改善非常稳定（29–41%），但 test 方差大（7–29%），且与 `val_best_alpha` 的泛化有关。
+**逐组结果（L0 mean-diff）**：种子对 (42,43) val +32.3% / test +7.3%（recovery −0.43）；种子对 (43,44) val +30.3% / test +29.1%（recovery −0.27）；种子对 (44,45) val +41.1% / test +19.1%（recovery −3.77）。val 改善非常稳定（29–41%），但 test 方差大（7–29%），且与 `val_best_alpha` 的泛化有关。
 
 **解读（混杂警示与 abs 版相同）**：
 
-1. **val 改善 ≈ 30–35% 与条件均值上限一致**：`X_add` 把 `b` 置 0，查询可见 `(a,0,c)`，但 `target_y` 用原始 `b`。对独立 `b~N(0,1)`，`E[y|a,c]=c+a²E[b²]+aE[b]=c+a²`（即 `E[m²]+E[m]=a²+0`）。仅用可见的 `a`，把 baseline `c` 换成 `c+a²` 可把理论 MSE 降低 `Var(a²)/E[(m²+m)²] = 2/10 = 20%`？注意按目标 `y=c+(a²b²+ab)`：`E[(a²b²+ab)²]=E[a⁴]E[b⁴]+E[a²]E[b²]=9+1=10`，`E[(a²(b²−1)+ab)²]=E[a⁴]·2+1=7`，差 3，占比 30%。因此 30% 是仅用加性查询可见特征能达到的**条件均值上限**（不同于样本特异的 `m²+m`）。steering 的 val 改善（30–41%）恰好在这个量级；test 虽然均值 +18.5%，但 3 个 replicate 波动大（7–29%），且 rep1 的 random 大 α 对照也能达到 +28.7%。
-2. **不能把这里的正改善直接当作“恢复了样本特异 `m(m+1)`”**：它至少部分来自输出朝 `c+a²`（仅依赖 `a` 的条件均值）偏移。另外 test recovery 均值为负（−1.5 到 −6.4），原因是 `recovery` 逐样本比值在 gap 很小/重尾时不稳定；`recovery_gap_gt_0.2` 也只有 0.20–0.27，远低于 1。`y=m²+m+c` 的重尾使 256 行 test 的 MSE 指标本身也很不稳定（rep0 上解析最优 `c+a²` 在 test 上的改善甚至是 −1.6%，而 val 为 +31.1%），所以本轮 hidden_quad 的 task-vector 结果只能谨慎表述为“val 上稳定大幅改善、test 上方向为正但方差大，且与条件均值混杂不可分离”。
+1. **val 改善 ≈ 30–35% 与条件均值上限一致**：`X_add` 把 `b` 置 0，查询可见 `(a,0,c)`，但 `target_y` 用原始 `b`。对独立 `b~N(0,1)`，`E[y|a,c]=c+a²E[b²]+aE[b]=c+a²`（即 `E[m²]+E[m]=a²+0`）。仅用可见的 `a`，把 baseline `c` 换成 `c+a²` 可把理论 MSE 降低 `Var(a²)/E[(m²+m)²] = 2/10 = 20%`？注意按目标 `y=c+(a²b²+ab)`：`E[(a²b²+ab)²]=E[a⁴]E[b⁴]+E[a²]E[b²]=9+1=10`，`E[(a²(b²−1)+ab)²]=E[a⁴]·2+1=7`，差 3，占比 30%。因此 30% 是仅用加性查询可见特征能达到的**条件均值上限**（不同于样本特异的 `m²+m`）。steering 的 val 改善（30–41%）恰好在这个量级；test 虽然均值 +18.5%，但 3 组随机种子波动大（7–29%），且种子对 (43,44) 的 random 大 α 对照也能达到 +28.7%。
+2. **不能把这里的正改善直接当作“恢复了样本特异 `m(m+1)`”**：它至少部分来自输出朝 `c+a²`（仅依赖 `a` 的条件均值）偏移。另外 test recovery 均值为负（−1.5 到 −6.4），原因是 `recovery` 逐样本比值在 gap 很小/重尾时不稳定；`recovery_gap_gt_0.2` 也只有 0.20–0.27，远低于 1。`y=m²+m+c` 的重尾使 256 行 test 的 MSE 指标本身也很不稳定（在种子对 (42,43) 那次运行中，解析最优 `c+a²` 在 test 上的改善甚至是 −1.6%，而 val 为 +31.1%），所以本轮 hidden_quad 的 task-vector 结果只能谨慎表述为“val 上稳定大幅改善、test 上方向为正但方差大，且与条件均值混杂不可分离”。
 3. LN 几乎无效（val +0.3%，test +0.66%），与 abs 版及 ab+c 一致：最终归一化层的 mean-diff 注入不能恢复可泛化的变化。
 
 ## 6. 结论（本公式）
@@ -165,4 +165,4 @@ L0 对照（test）：random 选中 α `[0,10,10]`，MSE `+9.71 ± 16.42%`（rep
 
 - 单一检查点/单 estimator/固定列 shuffle；线性探针非因果；`E0` 少量 seed 存在 LOOCV 外推异常值（已在文中以均值+中位数同时呈现）。
 - 跨拟合 4 折方差大，FD3/CA1 的 cross-fit raw R² 均值被大 `|bias|` 主导；权重余弦在相关高维表示下不可靠。
-- Hidden_quad 的 target 重尾（`a²b²`），test 仅 256 行且只 3 个 task-vector replicate，test MSE/recovery 指标噪声大；task-vector 改善与条件均值 `c+a²` 混杂，需要专门的对照 baseline（如在 additive batch 上直接以 `c+a²` 为 baseline，或改用 `E[y|a,0,c]=c` 的公式）才能隔离真正的因果 steering 效应。
+- Hidden_quad 的 target 重尾（`a²b²`），test 仅 256 行且只用了 3 组随机种子的 task-vector 实验，test MSE/recovery 指标噪声大；task-vector 改善与条件均值 `c+a²` 混杂，需要专门的对照 baseline（如在 additive batch 上直接以 `c+a²` 为 baseline，或改用 `E[y|a,0,c]=c` 的公式）才能隔离真正的因果 steering 效应。

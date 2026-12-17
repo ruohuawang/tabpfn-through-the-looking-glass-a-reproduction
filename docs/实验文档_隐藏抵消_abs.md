@@ -19,10 +19,10 @@
 
 - 探测目标：`ab = a·b`（中间积）、`f = sign(a)|ab|`、`y = ab − f + c`；辅助目标 `a,b,c`；对照 `shuffled`（打乱 `ab` 行顺序，`default_rng(9000+seed)`）。
 - 主探针：20 seeds（0–19），`N_CONTEXT=512`、`N_QUERY=2048`，查询行按 `default_rng(5000+seed)` 75/25 切 1536 训练 / 512 测试；中心化 + 全局 RMS 缩放；SVD 闭式 LOOCV 从 `logspace(-5,4,19)` 选 Ridge α。17 个阶段：`E0, FD1–FD3, CA1–CA3, L0–L8, LN`。
-- 原始输入基线：OLS 线性 `[a,b,c]` 与全二次项（含 `ab`、`a²` 等，作为上界 sanity check）。
+- 原始输入基线：OLS 线性 `[a,b,c]` 与全二次项（含 `ab`、`a²` 等，作为构造上的上界对照）。
 - Token 级探针：`E0/FD1–FD3` 逐列 token，`CA1/CA2` 逐 CLS0–7 与 feature token，`CA3` 逐 CLS。
 - 跨拟合：20 个独立拟合（DGP seed 100–119，`N_QUERY=2048`），4 折分组 CV（`group_seed=4242`），对 `ab` 与 `y` 计算 within-fit / pooled-within / cross-fit R²、组内 `corr²`、`|bias|`，以及跨拟合原始空间探针权重余弦。
-- Task vector / steering：Gupta 2026 Appendix G 协议；3 个 replicate `(model_seed, steer_seed)=(42,43),(43,44),(44,45)`；乘性 batch `X` vs 加性 batch `X_add`（`b=0`），`target_y=y(X)`、`baseline_y=y(X_add)=c`；`δ = mean[h(X)] − mean[h(X_add)]`（train 512），`α∈{0,0.1,0.2,0.5,1,1.5,2,3,5,10}` 在 val 256 上按最大 MSE 改善选择，test 256 报告；注入 `L0`（`icl_blocks[0]` 输入，1024 维，仅查询行）/`L2`/`L5`/`LN`；对照 random（同范数）、shuffled δ、负方向 −δ。
+- Task vector / steering：Gupta 2026 Appendix G 协议；用 3 组随机种子各运行一遍，种子对为 `(model_seed, steering_seed)=(42,43),(43,44),(44,45)`；乘性 batch `X` vs 加性 batch `X_add`（`b=0`），`target_y=y(X)`、`baseline_y=y(X_add)=c`；`δ = mean[h(X)] − mean[h(X_add)]`（train 512），`α∈{0,0.1,0.2,0.5,1,1.5,2,3,5,10}` 在 val 256 上按最大 MSE 改善选择，test 256 报告；注入 `L0`（`icl_blocks[0]` 输入，1024 维，仅查询行）/`L2`/`L5`/`LN`；对照 random（同范数）、shuffled δ、负方向 −δ。
 - 内部列序与 token 语义（`random_state=42`，C=4，`FEATURE_SHIFT_METHOD="shuffle"`）：内部列为 `[fp, c, a, b]`，token 分组为 `col0={a,c,fp}`、`col1={a,b,c}`、`col2={a,b,fp}`、`col3={b,c,fp}`。
 
 ## 2. 主结果：阶段级线性探针（20 seeds，mean ± std）
@@ -133,9 +133,9 @@
 
 ## 5. Task vector / activation steering
 
-协议与 ab+c 相同：[experiment_suite.py](../experiments/hidden_abs/experiment_suite.py) `--taskvector`，3 replicates，乘性 `X` vs 加性 `X_add`（`b=0`），`target_y = y(X)`，`baseline_y = y(X_add) = c`。
+协议与 ab+c 相同：[experiment_suite.py](../experiments/hidden_abs/experiment_suite.py) `--taskvector`，用 3 组随机种子各运行一遍（种子对 `(42,43)、(43,44)、(44,45)`），乘性 `X` vs 加性 `X_add`（`b=0`），`target_y = y(X)`，`baseline_y = y(X_add) = c`。
 
-**Sanity（3 reps）**：full test R² `0.999 ± 0.000`；additive batch 预测对 control target `c` 的 MSE `0.001 ± 0.000`；additive batch 预测对 full target 的 MSE `1.672 ± 0.093`；`target_mse_gap`（`y` 与 `c` 的 MSE）`1.712 ± 0.101`。
+**基础校验（3 次运行）**：full test R² `0.999 ± 0.000`；additive batch 预测对 control target `c` 的 MSE `0.001 ± 0.000`；additive batch 预测对 full target 的 MSE `1.672 ± 0.093`；`target_mse_gap`（`y` 与 `c` 的 MSE）`1.712 ± 0.101`。
 
 **几何量（mean ± std）**
 
@@ -162,9 +162,9 @@ L0 对照（test，val 选 α）：random 选中 α `[10,5,5]`，MSE `+15.51 ± 
 **关键解读（必须连同混杂一起读）**：
 
 1. 表面上与 ab+c 不同：hidden_abs 上 mean-diff steering 带来很大 MSE 改善（L0 +29%，L2 +22%，L5 +19%），方向几何高度稳定（余弦 ≥0.988），说明 steering 确实改变了模型输出。
-2. **但这里有严重的条件均值混杂**。加性查询 batch 把 `b` 置 0，查询可见特征只有 `(a, 0, c)`；而 `target_y = a(b−|b|)+c` 用的是原始 `b`。对独立 `b ~ N(0,1)`，给定 `(a, c)` 的最优预测并非 `c`，而是 `E[y|a,c] = c + a·E[b−|b|] = c − 0.798 a`（因为 `E[b−|b|] = −E|b| = −√(2/π) ≈ −0.798 ≠ 0`）。仅用加性查询中可见的 `a` 就能把 MSE 降低最多 `0.798² / E[(b−|b|)²] = 0.637/2 ≈ 31.8%`（rep0 有限样本：val 34.8%、test 34.3%）。steering 在 L0/L2/L5 的 test 改善（29%/22%/19%）恰好落在这个上限附近，且对照组在较大 α 下也能获得 15–20% 改善（同样是在向“依赖 `a` 的条件均值”偏移，而非样本特异恢复）。因此这些大幅恢复**不能**解读为“task vector 成功恢复了隐藏中间量 `a(b−|b|)` 的样本特异计算”；它主要反映模型输出向 `c − 0.798a` 这一条件均值靠拢。
+2. **但这里有严重的条件均值混杂**。加性查询 batch 把 `b` 置 0，查询可见特征只有 `(a, 0, c)`；而 `target_y = a(b−|b|)+c` 用的是原始 `b`。对独立 `b ~ N(0,1)`，给定 `(a, c)` 的最优预测并非 `c`，而是 `E[y|a,c] = c + a·E[b−|b|] = c − 0.798 a`（因为 `E[b−|b|] = −E|b| = −√(2/π) ≈ −0.798 ≠ 0`）。仅用加性查询中可见的 `a` 就能把 MSE 降低最多 `0.798² / E[(b−|b|)²] = 0.637/2 ≈ 31.8%`（种子对 (42,43) 那次运行的有限样本：val 34.8%、test 34.3%）。steering 在 L0/L2/L5 的 test 改善（29%/22%/19%）恰好落在这个上限附近，且对照组在较大 α 下也能获得 15–20% 改善（同样是在向“依赖 `a` 的条件均值”偏移，而非样本特异恢复）。因此这些大幅恢复**不能**解读为“task vector 成功恢复了隐藏中间量 `a(b−|b|)` 的样本特异计算”；它主要反映模型输出向 `c − 0.798a` 这一条件均值靠拢。
 3. 佐证：test recovery 均值 2.55–4.27 远大于 1，说明预测位移相对逐样本 gap 的行为是重尾/过冲的；`recovery_gap_gt_0.2` 只有 0.72/0.66/0.45。要真正检验 hidden_abs 的因果恢复，需要 (a) 用“最优加性特征条件均值 `c − 0.798a`”作为对照 baseline，或 (b) 构造条件均值无泄漏的隐藏公式（例如只让 b 以奇函数进入，使 `E[y|a,0,c]=c`）。这两点超出本轮统一协议，已在局限中记录。
-4. LN 的 val 在 2/3 replicates 选 `α=0`，test 改善仅 +2.4%（与 α=0 偏差同量级），说明深层末端的 mean-diff 方向基本不携带可注入的恢复信息。
+4. LN 的 val 在 3 次运行中的 2 次选 `α=0`，test 改善仅 +2.4%（与 α=0 偏差同量级），说明深层末端的 mean-diff 方向基本不携带可注入的恢复信息。
 
 ## 6. 结论（本公式）
 

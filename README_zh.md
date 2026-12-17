@@ -57,7 +57,7 @@ github_upload/
     │   ├── probe_ab_activation.py   # 早期 5-seed 阶段探针（初始基线）
     │   ├── probe_ab_v2.py       # 20-seed 阶段/token 探针与复杂度对照
     │   ├── probe_ab_crossfit.py # 20-fit 4 折分组跨拟合
-    │   ├── probe_ab_taskvector.py   # 3 次重复均值差 steering
+    │   ├── probe_ab_taskvector.py   # 3 组随机种子下的均值差 steering
     │   └── *.json               # 结果文件
     ├── hidden_abs/              # y = (ab) - sign(a)|ab| + c
     ├── hidden_quad/             # y = (ab)(ab+1) + c
@@ -95,7 +95,7 @@ $env:TABPFN_MODEL_PATH="C:\path\to\tabpfn-v3.5-fast-20260909.safetensors"
 
 ## 快速开始
 
-每个公式目录的套件支持单独或全部运行（探针 20 seeds、跨拟合 20 fits、task vector 3 次重复）：
+每个公式目录的套件支持单独或全部运行：探针使用 20 个数据生成种子，跨拟合使用 20 次独立模型拟合，task vector 使用 3 组 (model_seed, steering_seed) 随机种子对 (42,43)、(43,44)、(44,45) 各运行一遍：
 
 ```bash
 cd experiments/hidden_abs
@@ -131,7 +131,7 @@ python probe_ab_activation.py
 - 线性探针可解码性是相关性的，不是因果的；`E0` 的 MLP 探针已能读出非线性原始信息。
 - TabPFN-3.5-fast 特征分组为 `torch.roll` 移位 $-(1,2,4)$；token $j$ 覆盖内部列 $(j+1,j+2,j+4)\bmod C$，已用逐特征 `E0` 探针验证。$C=4$ 的四个任务与简单三列视角一致；`C=5/6`（cascade/noise）采用修正映射。
 - 高维相关表示下 Ridge 权重余弦不可靠，应优先看跨拟合 $R^2$、逐 fit $\mathrm{corr}^2$ 与 $\lVert\mathrm{bias}\rVert$。
-- Task vector 仅 3 次重复、256 条测试行，测试指标固有约 ±1% 噪声底；噪声任务的输入重排只测了一个排列。
+- Task vector 结果来自 3 组不同 (model_seed, steering_seed) 随机种子对（(42,43)、(43,44)、(44,45)）各运行一遍，每组 256 条测试行；测试指标固有约 ±1% 噪声底；噪声任务的输入重排只测了一个排列。
 - 结果对应单一 checkpoint（`tabpfn-v3.5-fast-20260909.safetensors`）、`n_estimators=1`、独立标准正态特征，数值不可与原文 TabPFN-2.5/v2 结果直接比较。
 
 ## 引用

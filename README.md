@@ -57,7 +57,7 @@ github_upload/
     │   ├── probe_ab_activation.py   # Early 5-seed stage probe (initial baseline)
     │   ├── probe_ab_v2.py       # 20-seed stage/token probes + complexity controls
     │   ├── probe_ab_crossfit.py # 20-fit 4-fold group cross-fit
-    │   ├── probe_ab_taskvector.py   # 3-replicate mean-diff steering
+    │   ├── probe_ab_taskvector.py   # Mean-diff steering, repeated with 3 seed pairs
     │   └── *.json               # Recorded results
     ├── hidden_abs/              # y = (ab) - sign(a)|ab| + c
     ├── hidden_quad/             # y = (ab)(ab+1) + c
@@ -95,7 +95,7 @@ Key experimental setting: `TabPFNRegressor(model_path=..., device="cuda", random
 
 ## Quick Start
 
-Each formula suite supports selective or complete runs (20 probe seeds, 20 cross-fit fits, 3 task-vector replicates):
+Each formula suite supports selective or complete runs: probes use 20 data seeds, cross-fit uses 20 independent model fits, and the task-vector experiment is repeated with 3 pairs of (model_seed, steering_seed) = (42,43), (43,44), (44,45):
 
 ```bash
 cd experiments/hidden_abs
@@ -119,7 +119,7 @@ Each script writes JSON and local working figures (for example `fig_stage_probe.
 
 ## Key Findings (Summary)
 
-1. **Stage/token replication across formulas**: `E0` linearly carries almost no $ab$; signals emerge at `FD1–FD2` on tokens containing both `{a,b}`, spread from feature tokens to the 8 CLS tokens during `CA1–CA2`, and stabilize at `0.98–0.995` in mid/late ICL layers.
+1. **Stage/token patterns recur across formulas**: `E0` linearly carries almost no $ab$; signals emerge at `FD1–FD2` on tokens containing both `{a,b}`, spread from feature tokens to the 8 CLS tokens during `CA1–CA2`, and stabilize at `0.98–0.995` in mid/late ICL layers.
 2. **"FD1 completes multiplication" is not general**: in the original-order `C=6` noise task stage-level `FD1` $ab$ is $\approx0$ (only the `{a,b,n2}` token reads 0.137); permuting input columns raises `FD1` to 0.561. Cascade $u$ emerges only at `FD2`, and its `FD1` $v$ readout equals the linear-$c$ baseline ($\approx0.48$).
 3. **Cascade and independence**: cascade $y$ stays $\approx0.50$ throughout `CA1–CA3` (matching the raw quadratic $cd$ sub-term) until jumping to 0.84/0.945 at `L1–L2`; cross-fit recovery order is $v\to u\to y$.
 4. **Context coefficients modulate an output subspace**: `context_coeff` bare-$ab$ cross-fit transfer at `L2` is only 0.454, versus 0.785 for $\alpha ab$ and 0.856 for $y$ (0.684/0.893/0.923 at `L7`).
@@ -131,7 +131,7 @@ Each script writes JSON and local working figures (for example `fig_stage_probe.
 - Linear probe decodability is correlational, not causal; an MLP probe at `E0` already reads nonlinear raw information.
 - Token grouping in TabPFN-3.5-fast uses cyclic shifts `torch.roll` by $-(1,2,4)$; token $j$ covers internal columns $(j+1,j+2,j+4)\bmod C$, verified by per-feature `E0` probes. For $C=4$ all tasks this coincides with the simple three-column view; for `C=5/6` (cascade/noise) the corrected mapping is used.
 - Ridge weight cosine is unreliable in correlated high-dimensional representations; prefer cross-fit $R^2$ with per-fit $\mathrm{corr}^2$ and $\lVert\mathrm{bias}\rVert$.
-- Task-vector results use 3 replicates and 256 test rows; the test metric has an inherent $\approx\pm1\%$ noise floor; only one input permutation was tested for noise.
+- Task-vector results come from 3 runs with different (model_seed, steering_seed) pairs—(42,43), (43,44), (44,45)—and 256 test rows per run; the test metric has an inherent $\approx\pm1\%$ noise floor; only one input permutation was tested for noise.
 - Results are for one checkpoint (`tabpfn-v3.5-fast-20260909.safetensors`), `n_estimators=1`, independent standard-normal features; they are not directly numerically comparable to the TabPFN-2.5/v2 results in the original papers.
 
 ## Citation
