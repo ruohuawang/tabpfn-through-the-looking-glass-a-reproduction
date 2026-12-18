@@ -5,6 +5,7 @@ Usage (inside a formula folder that contains config.json):
     python experiment_suite.py --probe
     python experiment_suite.py --crossfit
     python experiment_suite.py --taskvector
+    python experiment_suite.py --mirror      # hidden_abs / hidden_quad mirror controls
     python experiment_suite.py --all
 
 Outputs:
@@ -12,7 +13,10 @@ Outputs:
     results_probe_permuted.json, fig_stage_probe_permuted.png,
         fig_token_probe_permuted.png          (only if permutation_control set)
     results_crossfit.json, fig_crossfit.png
-    results_taskvector.json, fig_taskvector.png
+    results_taskvector.json, fig_taskvector.png, fig_taskvector_net.png
+    results_taskvector_{centered,mirror}.json, fig_taskvector_{centered,mirror}.png,
+        fig_taskvector_{centered,mirror}_net.png, fig_taskvector_mirror_compare.png
+        (hidden_abs / hidden_quad with --mirror or --all)
 """
 from __future__ import annotations
 
@@ -69,20 +73,46 @@ def context_coeff_params(seed: int):
     return float(alpha), float(beta)
 
 
-def formula_outputs(cfg, Z: np.ndarray, ctx_params=None):
-    """Z: (n, d) canonical feature order. Returns targets (float64) and y (float32)."""
+Q_ABS = float(np.sqrt(2.0 / np.pi))
+
+
+def formula_outputs(cfg, Z: np.ndarray, ctx_params=None, variant=None):
+    """Z: (n, d) canonical feature order. Returns targets (float64) and y (float32).
+
+    variant (task-vector mirror controls only; hidden_abs / hidden_quad):
+      None       original DGP
+      "centered" user-proposed centered formula:
+                 hidden_abs:  y = a(b - |b| + q) + c
+                 hidden_quad: y = m(m+1) - a^2 + c
+                 E[y|a,c] = c, but y(a,0,c) != c.
+      "mirror"   zero-offset, zero-conditional-mean mirror:
+                 hidden_abs:  y = a(b - |b| + q b^2) + c
+                 hidden_quad: y = ab(b^2 - 1) + c
+                 Both y(a,0,c) = c and E[y|a,c] = c.
+    """
     fid = cfg["formula_id"]
     Z64 = np.asarray(Z, dtype=np.float64)
     if fid == "hidden_abs":
         a, b, c = Z64[:, 0], Z64[:, 1], Z64[:, 2]
         m = a * b
-        f = np.sign(a) * np.abs(m)
-        t = {"ab": m, "f": f, "y": m - f + c, "a": a, "b": b, "c": c}
+        if variant == "centered":
+            f = a * (b - np.abs(b) + Q_ABS)
+        elif variant == "mirror":
+            f = a * (b - np.abs(b) + Q_ABS * b * b)
+        else:
+            f = np.sign(a) * np.abs(m)
+        t = {"ab": m, "f": f, "y": (m - f + c) if variant is None else (f + c),
+             "a": a, "b": b, "c": c}
         extra = {}
     elif fid == "hidden_quad":
         a, b, c = Z64[:, 0], Z64[:, 1], Z64[:, 2]
         m = a * b
-        f = m * (m + 1.0)
+        if variant == "centered":
+            f = m * (m + 1.0) - a * a
+        elif variant == "mirror":
+            f = a * b * (b * b - 1.0)
+        else:
+            f = m * (m + 1.0)
         t = {"ab": m, "f": f, "y": f + c, "a": a, "b": b, "c": c}
         extra = {}
     elif fid == "context_coeff":
@@ -977,6 +1007,91 @@ def mse_imp(steered_y, target_y, baseline_y):
     return 100.0 * (base_mse - ste_mse) / base_mse, ste_mse, base_mse
 
 
+def residual_corr(steered_y, target_y, mean_y):
+    """Pearson correlation of residualized prediction and residualized target."""
+    rp = np.asarray(steered_y, dtype=np.float64) - mean_y
+    rt = np.asarray(target_y, dtype=np.float64) - mean_y
+    if np.std(rp) < 1e-12 or np.std(rt) < 1e-12:
+        return float("nan")
+    return float(np.corrcoef(rp, rt)[0, 1])
+
+
+def conditional_mean_output(cfg, X_vis, variant=None):
+    """Analytic E[y | visible features (a,c), b=0].
+
+    For centered/mirror variants the conditional mean is c. Original hidden_abs
+    has c - sqrt(2/pi) a; original hidden_quad has c + a^2.
+    """
+    fid = cfg["formula_id"]
+    X64 = np.asarray(X_vis, dtype=np.float64)
+    a, c = X64[:, 0], X64[:, 2]
+    if variant in ("centered", "mirror"):
+        return c.astype(np.float64)
+    if fid == "hidden_abs":
+        return (c - Q_ABS * a).astype(np.float64)
+    if fid == "hidden_quad":
+        return (c + a * a).astype(np.float64)
+    raise ValueError(f"conditional mean is only defined for hidden tasks, got {fid}")
+
+
+def visible_orthogonalize_delta(dm, visible):
+    """Remove from the mean-difference vector its projection onto directions in
+    activation space that are linearly predictable from visible (a,c).
+
+    Multi-output ridge fits d_i = h(X_i) - h(X_0,i) from standardized [a,c]:
+        B = (Z^T Z + lambda I)^-1 Z^T D_centered
+    Rows of B span the visible-feature regression directions in activation space.
+    We project delta = mean(D) off that low-dimensional subspace. (A row-level
+    residual average would vanish identically when the ridge includes an
+    intercept, so orthogonalization is applied to delta against B's row space.)
+    """
+    D = np.asarray(dm, dtype=np.float64)
+    delta = D.mean(axis=0)
+    Z = np.asarray(visible, dtype=np.float64)
+    Z = (Z - Z.mean(axis=0)) / (Z.std(axis=0) + 1e-12)
+    Dc = D - delta
+    G = Z.T @ Z
+    rhs = Z.T @ Dc
+    sst = float(np.sum(Dc * Dc)) + 1e-30
+    best = None
+    for lam in np.logspace(-4, 4, 17):
+        Ainv = np.linalg.inv(G + lam * np.eye(G.shape[0]))
+        B = Ainv @ rhs
+        R = Dc - Z @ B
+        h = np.einsum("ij,jk,ik->i", Z, Ainv, Z)
+        loo_sse = float(np.sum((R / np.maximum(1.0 - h, 1e-9)[:, None]) ** 2))
+        if best is None or loo_sse < best[0]:
+            best = (loo_sse, float(lam), B)
+    loo_sse, lam, B = best
+    sv = np.linalg.svd(B, compute_uv=False)
+    if len(sv) and sv[0] > 1e-12:
+        _, s, vt = np.linalg.svd(B, full_matrices=False)
+        rank = int(np.sum(s > sv[0] * 1e-6))
+    else:
+        vt = np.zeros((0, B.shape[1]))
+        rank = 0
+    V = vt[:rank].T
+    proj = V @ (V.T @ delta) if rank > 0 else np.zeros_like(delta)
+    dperp = delta - proj
+    dn = float(np.linalg.norm(delta)) + 1e-12
+    dpn = float(np.linalg.norm(dperp))
+    return dperp, {
+        "visible_ridge_lambda": lam,
+        "visible_loo_r2": float(1.0 - loo_sse / sst),
+        "visible_basis_rank": rank,
+        "visible_removed_energy_fraction": float(np.sum(proj * proj) / (dn * dn)),
+        "delta_perp_norm": dpn,
+        "cos_delta_perp_delta": float(np.dot(dperp, delta) / (dpn * dn + 1e-12)),
+    }
+
+
+def condmean_gap_pct(target_y, mean_y, baseline_y):
+    """MSE(y(X0), target) excess over MSE(E[y|visible], target), in percent."""
+    cm = float(np.mean((mean_y - target_y) ** 2))
+    bm = float(np.mean((baseline_y - target_y) ** 2))
+    return 100.0 * (bm - cm) / (cm + 1e-30)
+
+
 def _site_module(arch, site):
     if site == "L0":
         return None
@@ -1065,17 +1180,17 @@ def tv_predict(model, X, n_ctx, site, delta, alpha):
     return np.asarray(pred, dtype=np.float64)
 
 
-def make_tv_dataset(cfg, seed, n, ctx_params=None):
+def make_tv_dataset(cfg, seed, n, ctx_params=None, variant=None):
     rng = np.random.default_rng(seed)
     d = len(cfg["feature_names"])
     Z = rng.standard_normal((n, d)).astype(np.float32)
     if cfg["formula_id"] == "context_coeff" and ctx_params is None:
         ctx_params = context_coeff_params(seed)
-    targets_all, y_full, _ = formula_outputs(cfg, Z, ctx_params=ctx_params)
+    targets_all, y_full, _ = formula_outputs(cfg, Z, ctx_params=ctx_params, variant=variant)
     X = np.ascontiguousarray(Z)
     X_add = X.copy()
     X_add[:, 1] = 0.0  # b = 0 for every formula in this suite
-    targets_add, _, _ = formula_outputs(cfg, X_add, ctx_params=ctx_params)
+    targets_add, _, _ = formula_outputs(cfg, X_add, ctx_params=ctx_params, variant=variant)
     return {
         "X": X, "y": y_full, "X_add": X_add,
         "target_y": targets_all["y"].astype(np.float64),
@@ -1084,27 +1199,100 @@ def make_tv_dataset(cfg, seed, n, ctx_params=None):
     }
 
 
-def tv_eval_curve(model, X_add, y_target, y_base, n_ctx, site, delta, alphas):
+def _tv_row(pred, y_target, y_base, y_mean, alpha):
+    rec, rec_sd, n_valid = recovery_stats(pred, y_target, y_base, 1e-6)
+    rec_r, rec_r_sd, n_r = recovery_stats(pred, y_target, y_base, 0.2)
+    imp, mse_s, base_mse = mse_imp(pred, y_target, y_base)
+    cm_mse = float(np.mean((y_mean - y_target) ** 2))
+    net = 100.0 * (cm_mse - mse_s) / cm_mse
+    return {
+        "alpha": float(alpha), "recovery": rec, "recovery_sd": rec_sd,
+        "recovery_n_valid": n_valid,
+        "recovery_gap_gt_0.2": rec_r, "recovery_gap_gt_0.2_n": n_r,
+        "mse_improvement_pct": float(imp),
+        "mse_steered": float(mse_s), "mse_baseline": float(base_mse),
+        "mse_conditional_mean": cm_mse,
+        "mse_net_improvement_pct": float(net),
+        "residual_corr": residual_corr(pred, y_target, y_mean),
+    }
+
+
+def tv_eval_curve(model, X_add, y_target, y_base, y_mean, n_ctx, site, delta, alphas):
     curve = []
     for alpha in alphas:
         pred = tv_predict(model, X_add, n_ctx, site, delta, float(alpha))
-        rec, rec_sd, n_valid = recovery_stats(pred, y_target, y_base, 1e-6)
-        rec_r, rec_r_sd, n_r = recovery_stats(pred, y_target, y_base, 0.2)
-        imp, mse_s, base_mse = mse_imp(pred, y_target, y_base)
-        curve.append({
-            "alpha": float(alpha), "recovery": rec, "recovery_sd": rec_sd,
-            "recovery_n_valid": n_valid,
-            "recovery_gap_gt_0.2": rec_r, "recovery_gap_gt_0.2_n": n_r,
-            "mse_improvement_pct": float(imp),
-            "mse_steered": float(mse_s), "mse_baseline": float(base_mse),
-        })
+        curve.append(_tv_row(pred, y_target, y_base, y_mean, alpha))
     return curve
 
 
-def run_taskvector(cfg):
+def _eval_tv_vector(model, X_val_add, X_test_add, yt_val, yb_val, ym_val,
+                    yt_test, yb_test, ym_test, nctx, site, vec, alphas, primary):
+    vc = tv_eval_curve(model, X_val_add, yt_val, yb_val, ym_val, nctx,
+                       site, vec, alphas)
+    old_alpha, old_idx = _tv_select(vc)
+    net_alpha, net_idx = _tv_select_net(vc)
+    if primary:
+        tc = tv_eval_curve(model, X_test_add, yt_test, yb_test, ym_test, nctx,
+                           site, vec, alphas)
+        old_test = tc[old_idx]
+        net_test = tc[net_idx]
+    else:
+        old_test = _tv_row(
+            tv_predict(model, X_test_add, nctx, site, vec, old_alpha),
+            yt_test, yb_test, ym_test, old_alpha)
+        if abs(net_alpha - old_alpha) < 1e-15:
+            net_test = old_test
+        else:
+            net_test = _tv_row(
+                tv_predict(model, X_test_add, nctx, site, vec, net_alpha),
+                yt_test, yb_test, ym_test, net_alpha)
+        tc = [old_test]
+    return {
+        "val_curve": vc,
+        "val_best_alpha": float(old_alpha),
+        "val_best_recovery": vc[old_idx]["recovery"],
+        "val_best_mse_improvement_pct": vc[old_idx]["mse_improvement_pct"],
+        "val_best_net_alpha": float(net_alpha),
+        "val_best_mse_net_improvement_pct": vc[net_idx]["mse_net_improvement_pct"],
+        "val_best_residual_corr": vc[net_idx]["residual_corr"],
+        "test_curve": tc,
+        "test_at_val_best": old_test,
+        "test_at_net_best": net_test,
+        "test_best_recovery_over_alphas": max(r["recovery"] for r in tc),
+        "test_best_mse_improvement_pct_over_alphas": max(
+            r["mse_improvement_pct"] for r in tc),
+        "test_best_mse_net_improvement_pct_over_alphas": max(
+            r["mse_net_improvement_pct"] for r in tc),
+    }
+
+
+def _variant_info(cfg, variant):
+    fid = cfg["formula_id"]
+    if variant is None:
+        return cfg["display_name"], cfg["formula_latex"]
+    if variant == "centered":
+        if fid == "hidden_abs":
+            return ("Centered mirror: y = a(b - |b| + 0.798) + c",
+                    r"y = a(b-|b|+q)+c,\quad q=\sqrt{2/\pi}")
+        if fid == "hidden_quad":
+            return ("Centered mirror: y = (ab)(ab+1) - a^2 + c",
+                    r"y = (ab)(ab+1)-a^2+c")
+    if variant == "mirror":
+        if fid == "hidden_abs":
+            return ("Zero-offset zero-mean mirror: y = a(b - |b| + 0.798 b^2) + c",
+                    r"y = a(b-|b|+q b^2)+c,\quad q=\sqrt{2/\pi}")
+        if fid == "hidden_quad":
+            return ("Zero-offset zero-mean mirror: y = ab(b^2 - 1) + c",
+                    r"y = ab(b^2-1)+c")
+    raise ValueError(f"unknown variant {variant} for {fid}")
+
+
+def run_taskvector(cfg, variant=None):
     t0 = time.time()
     tv = cfg["taskvector"]
     fid = cfg["formula_id"]
+    if variant is not None and fid not in ("hidden_abs", "hidden_quad"):
+        raise ValueError("mirror variants are only defined for hidden_abs / hidden_quad")
     n_reps = int(tv.get("n_reps", 3))
     model_seeds = tv.get("model_seeds", [42, 43, 44])
     steer_seeds = tv.get("steer_seeds", [43, 44, 45])
@@ -1121,7 +1309,8 @@ def run_taskvector(cfg):
         rep_t0 = time.time()
         ms, ss = model_seeds[rep], steer_seeds[rep]
         ctx_params = context_coeff_params(ms) if fid == "context_coeff" else None
-        model_data = make_tv_dataset(cfg, ms, n_model_data, ctx_params=ctx_params)
+        model_data = make_tv_dataset(cfg, ms, n_model_data, ctx_params=ctx_params,
+                                     variant=variant)
         X_tr, _, y_tr, _ = train_test_split(
             model_data["X"], model_data["y"], test_size=0.2, random_state=42)
         model = TabPFNRegressor(
@@ -1131,11 +1320,13 @@ def run_taskvector(cfg):
         model.fit(X_tr, y_tr)
         nctx = int(X_tr.shape[0])
 
-        steer_data = make_tv_dataset(cfg, ss, n_steer, ctx_params=ctx_params)
+        steer_data = make_tv_dataset(cfg, ss, n_steer, ctx_params=ctx_params,
+                                     variant=variant)
         X = steer_data["X"]
         X_add = steer_data["X_add"]
         ty = steer_data["target_y"]
         by = steer_data["baseline_y"]
+        ym = conditional_mean_output(cfg, X_add, variant=variant)
         idx = np.arange(n_steer)
         idx_tmp, idx_test = train_test_split(idx, test_size=n_test, random_state=42)
         idx_train, idx_val = train_test_split(idx_tmp, test_size=n_val, random_state=42)
@@ -1143,6 +1334,7 @@ def run_taskvector(cfg):
         X_train_add, X_val_add, X_test_add = X_add[idx_train], X_add[idx_val], X_add[idx_test]
         yt_train, yt_val, yt_test = ty[idx_train], ty[idx_val], ty[idx_test]
         yb_train, yb_val, yb_test = by[idx_train], by[idx_val], by[idx_test]
+        ym_train, ym_val, ym_test = ym[idx_train], ym[idx_val], ym[idx_test]
 
         pred_full = tv_predict(model, X_test, nctx, primary_site, None, 0.0)
         pred_add = tv_predict(model, X_test_add, nctx, primary_site, None, 0.0)
@@ -1161,13 +1353,19 @@ def run_taskvector(cfg):
             "sanity": {"full_test_r2": full_r2,
                        "add_batch_mse_to_full_target": add_mse,
                        "add_batch_pred_mse_to_control_target": add_ctrl_mse,
-                       "target_mse_gap": float(np.mean((yb_test - yt_test) ** 2))},
+                       "target_mse_gap": float(np.mean((yb_test - yt_test) ** 2)),
+                       "conditional_mean_mse_to_target": float(
+                           np.mean((ym_test - yt_test) ** 2)),
+                       "baseline_condmean_gap_pct": condmean_gap_pct(
+                           yt_test, ym_test, yb_test)},
             "geometry": {}, "steering": {},
         }
         for site in sites:
             dm = tr_mult[site] - tr_add_act[site]
             delta_train = dm.mean(axis=0)
             delta_val = (va_mult[site] - va_add_act[site]).mean(axis=0)
+            delta_perp, orth_info = visible_orthogonalize_delta(
+                dm, X_train_add[:, [0, 2]])
             diff_norms = np.linalg.norm(dm, axis=1)
             dn = float(np.linalg.norm(delta_train))
             cos_tv = float(np.dot(delta_train, delta_val) /
@@ -1184,38 +1382,18 @@ def run_taskvector(cfg):
                     np.median(diff_norms) / (dn + 1e-12)),
                 "mean_abs_activation_mult": float(np.mean(np.abs(tr_mult[site]))),
                 "mean_abs_activation_add": float(np.mean(np.abs(tr_add_act[site]))),
+                **orth_info,
             }
-            val_curve = tv_eval_curve(model, X_val_add, yt_val, yb_val, nctx,
-                                      site, delta_train, alphas)
-            best_alpha, best_idx = _tv_select(val_curve)
-            if site == primary_site:
-                test_curve = tv_eval_curve(model, X_test_add, yt_test, yb_test, nctx,
-                                           site, delta_train, alphas)
-                best_test = test_curve[best_idx]
-            else:
-                pred_t = tv_predict(model, X_test_add, nctx, site, delta_train, best_alpha)
-                rec, rec_sd, nv = recovery_stats(pred_t, yt_test, yb_test, 1e-6)
-                rec_r, rec_r_sd, nr = recovery_stats(pred_t, yt_test, yb_test, 0.2)
-                imp, ms_, bm_ = mse_imp(pred_t, yt_test, yb_test)
-                test_curve = [{
-                    "alpha": float(best_alpha), "recovery": rec, "recovery_sd": rec_sd,
-                    "recovery_n_valid": nv,
-                    "recovery_gap_gt_0.2": rec_r, "recovery_gap_gt_0.2_n": nr,
-                    "mse_improvement_pct": float(imp), "mse_steered": float(ms_),
-                    "mse_baseline": float(bm_),
-                }]
-                best_test = test_curve[0]
-            res["steering"][site] = {"mean_diff": {
-                "val_curve": val_curve,
-                "val_best_alpha": float(best_alpha),
-                "val_best_recovery": val_curve[best_idx]["recovery"],
-                "val_best_mse_improvement_pct": val_curve[best_idx]["mse_improvement_pct"],
-                "test_curve": test_curve,
-                "test_at_val_best": best_test,
-                "test_best_recovery_over_alphas": max(r["recovery"] for r in test_curve),
-                "test_best_mse_improvement_pct_over_alphas": max(
-                    r["mse_improvement_pct"] for r in test_curve),
-            }}
+            md_rec = _eval_tv_vector(
+                model, X_val_add, X_test_add, yt_val, yb_val, ym_val,
+                yt_test, yb_test, ym_test, nctx, site, delta_train, alphas,
+                site == primary_site)
+            orth_rec = _eval_tv_vector(
+                model, X_val_add, X_test_add, yt_val, yb_val, ym_val,
+                yt_test, yb_test, ym_test, nctx, site, delta_perp, alphas,
+                site == primary_site)
+            res["steering"][site] = {"mean_diff": md_rec,
+                                     "orthogonalized": orth_rec}
             if site in (primary_site, sites[-1]):
                 rng_r = np.random.default_rng(11000 + rep * 17 + (0 if site == primary_site else 1))
                 rand_vec = rng_r.standard_normal(delta_train.shape)
@@ -1224,26 +1402,33 @@ def run_taskvector(cfg):
                 shuf_vec = rng_s.permutation(delta_train)
                 for cname, cvec in [("random", rand_vec), ("shuffled", shuf_vec),
                                     ("negative", -delta_train)]:
-                    vc = tv_eval_curve(model, X_val_add, yt_val, yb_val, nctx,
-                                       site, cvec, alphas)
-                    ba, bi = _tv_select(vc)
-                    pred_t = tv_predict(model, X_test_add, nctx, site, cvec, ba)
-                    rec, rec_sd, nv = recovery_stats(pred_t, yt_test, yb_test, 1e-6)
-                    rec_r, _, _ = recovery_stats(pred_t, yt_test, yb_test, 0.2)
-                    imp, ms_, bm_ = mse_imp(pred_t, yt_test, yb_test)
+                    rec = _eval_tv_vector(
+                        model, X_val_add, X_test_add, yt_val, yb_val, ym_val,
+                        yt_test, yb_test, ym_test, nctx, site, cvec, alphas, False)
+                    old_t = rec["test_at_val_best"]
+                    net_t = rec["test_at_net_best"]
                     res["steering"][site][cname] = {
-                        "val_best_alpha": float(ba),
-                        "test_recovery": rec, "test_recovery_sd": rec_sd,
-                        "test_recovery_gap_gt_0.2": rec_r,
-                        "test_mse_improvement_pct": float(imp),
-                        "test_mse_steered": float(ms_),
+                        "val_best_alpha": rec["val_best_alpha"],
+                        "test_recovery": old_t["recovery"],
+                        "test_recovery_sd": old_t["recovery_sd"],
+                        "test_recovery_gap_gt_0.2": old_t["recovery_gap_gt_0.2"],
+                        "test_mse_improvement_pct": old_t["mse_improvement_pct"],
+                        "test_mse_steered": old_t["mse_steered"],
+                        "val_best_net_alpha": rec["val_best_net_alpha"],
+                        "test_mse_net_improvement_pct": net_t["mse_net_improvement_pct"],
+                        "test_residual_corr": net_t["residual_corr"],
                     }
         res["elapsed_seconds"] = time.time() - rep_t0
         reps.append(res)
         md = res["steering"][primary_site]["mean_diff"]
-        print(f"[{fid} taskvector rep {rep}] alpha={md['val_best_alpha']} "
+        orth = res["steering"][primary_site]["orthogonalized"]
+        print(f"[{fid}{'' if variant is None else ':' + variant} taskvector rep {rep}] "
+              f"alpha={md['val_best_alpha']} "
               f"test_MSE_impr={md['test_at_val_best']['mse_improvement_pct']:.3f}% "
-              f"recovery={md['test_at_val_best']['recovery']:.4f} "
+              f"net_alpha={md['val_best_net_alpha']} "
+              f"test_MSE_net={md['test_at_net_best']['mse_net_improvement_pct']:.3f}% "
+              f"orth_net={orth['test_at_net_best']['mse_net_improvement_pct']:.3f}% "
+              f"res_corr={md['test_at_net_best']['residual_corr']:.4f} "
               f"({res['elapsed_seconds']:.1f}s)", flush=True)
 
     def sl(vals):
@@ -1253,28 +1438,52 @@ def run_taskvector(cfg):
         return summarize(vals)
 
     S = {"geometry": {}, "steering": {}, "sanity": {}}
-    for site in sites:
-        S["geometry"][site] = {
-            k: sl([r["geometry"][site][k] for r in reps])
-            for k in ["delta_norm", "train_val_cosine", "per_sample_diff_norm_mean",
-                      "per_sample_diff_norm_median",
-                      "norm_collapse_ratio_median_over_mean"]
-        }
-        md = [r["steering"][site]["mean_diff"] for r in reps]
-        S["steering"][site] = {"mean_diff": {
+
+    def sum_vec(md):
+        return {
             "val_best_alpha": [r["val_best_alpha"] for r in md],
             "val_best_recovery": sl([x["val_best_recovery"] for x in md]),
             "val_best_mse_improvement_pct": sl([x["val_best_mse_improvement_pct"] for x in md]),
+            "val_best_net_alpha": [r["val_best_net_alpha"] for r in md],
+            "val_best_mse_net_improvement_pct": sl(
+                [x["val_best_mse_net_improvement_pct"] for x in md]),
+            "val_best_residual_corr": sl([x["val_best_residual_corr"] for x in md]),
             "test_recovery": sl([x["test_at_val_best"]["recovery"] for x in md]),
             "test_recovery_gap_gt_0.2": sl(
                 [x["test_at_val_best"]["recovery_gap_gt_0.2"] for x in md]),
             "test_mse_improvement_pct": sl(
                 [x["test_at_val_best"]["mse_improvement_pct"] for x in md]),
+            "test_mse_net_improvement_pct": sl(
+                [x["test_at_net_best"]["mse_net_improvement_pct"] for x in md]),
+            "test_mse_net_steered": sl(
+                [x["test_at_net_best"]["mse_steered"] for x in md]),
+            "test_residual_corr": sl(
+                [x["test_at_net_best"]["residual_corr"] for x in md]),
+            "test_recovery_at_net_best": sl(
+                [x["test_at_net_best"]["recovery"] for x in md]),
             "test_best_recovery_over_alphas": sl(
                 [x["test_best_recovery_over_alphas"] for x in md]),
             "test_best_mse_improvement_pct_over_alphas": sl(
                 [x["test_best_mse_improvement_pct_over_alphas"] for x in md]),
-        }}
+            "test_best_mse_net_improvement_pct_over_alphas": sl(
+                [x["test_best_mse_net_improvement_pct_over_alphas"] for x in md]),
+        }
+
+    for site in sites:
+        S["geometry"][site] = {
+            k: sl([r["geometry"][site][k] for r in reps])
+            for k in ["delta_norm", "train_val_cosine", "per_sample_diff_norm_mean",
+                      "per_sample_diff_norm_median",
+                      "norm_collapse_ratio_median_over_mean",
+                      "visible_ridge_lambda", "visible_loo_r2",
+                      "visible_basis_rank", "visible_removed_energy_fraction",
+                      "delta_perp_norm", "cos_delta_perp_delta"]
+        }
+        S["steering"][site] = {
+            "mean_diff": sum_vec([r["steering"][site]["mean_diff"] for r in reps]),
+            "orthogonalized": sum_vec(
+                [r["steering"][site]["orthogonalized"] for r in reps]),
+        }
         if "random" in reps[0]["steering"][site]:
             for cname in ["random", "shuffled", "negative"]:
                 cc = [r["steering"][site][cname] for r in reps]
@@ -1283,17 +1492,29 @@ def run_taskvector(cfg):
                     "test_recovery": sl([c["test_recovery"] for c in cc]),
                     "test_mse_improvement_pct": sl(
                         [c["test_mse_improvement_pct"] for c in cc]),
+                    "val_best_net_alpha": [c["val_best_net_alpha"] for c in cc],
+                    "test_mse_net_improvement_pct": sl(
+                        [c["test_mse_net_improvement_pct"] for c in cc]),
+                    "test_residual_corr": sl(
+                        [c["test_residual_corr"] for c in cc]),
                 }
     for k in ["full_test_r2", "add_batch_mse_to_full_target",
-              "add_batch_pred_mse_to_control_target", "target_mse_gap"]:
+              "add_batch_pred_mse_to_control_target", "target_mse_gap",
+              "conditional_mean_mse_to_target", "baseline_condmean_gap_pct"]:
         S["sanity"][k] = sl([r["sanity"][k] for r in reps])
 
+    disp_name, formula_latex = _variant_info(cfg, variant)
     results = {
         "config": {
-            "formula_id": fid, "display_name": cfg["display_name"],
-            "formula_latex": cfg["formula_latex"], "model": str(MODEL_PATH),
+            "formula_id": fid, "variant": variant or "original",
+            "display_name": disp_name, "formula_latex": formula_latex,
+            "model": str(MODEL_PATH),
             "contrast": "X_mult vs X_add (b=0); target_y = y(X_mult); "
-                        "baseline_y = y(X_add)",
+                        "baseline_y = y(X_add); conditional_mean_y = E[y|a,c]",
+            "conditional_mean": (
+                "hidden_abs: c - sqrt(2/pi)*a" if (fid == "hidden_abs" and variant is None)
+                else "hidden_quad: c + a^2" if (fid == "hidden_quad" and variant is None)
+                else "centered/mirror variants: c"),
             "n_model_data": n_model_data, "n_ctx": n_ctx, "n_steer": n_steer,
             "split": [n_train, n_val, n_test],
             "alphas": alphas.tolist(), "sites": sites, "n_reps": n_reps,
@@ -1302,30 +1523,46 @@ def run_taskvector(cfg):
             "hook_note": "L0 = input residual stream to icl_blocks[0]; "
                          "L2/L5 = outputs of icl_blocks[1]/[4]; LN = output_norm output. "
                          "Only query rows are steered; context rows unchanged.",
-            "selection": "alpha chosen on val split by max MSE improvement; "
-                         "test reported at val-selected alpha (full test curve at primary site).",
+            "selection": "Two selections on val: (a) max old MSE improvement over "
+                         "baseline_y=y(X0); (b) max MSE_net improvement over "
+                         "conditional_mean_y=E[y|a,c]. Test reported at both; full "
+                         "test curve at primary site.",
+            "orthogonalization": "delta_perp removes from delta its projection onto "
+                                 "activation directions predicted by ridge regression "
+                                 "from visible (a,c) on train differences h(X)-h(X0); "
+                                 "lambda chosen by leave-one-out CV.",
             "elapsed_seconds": time.time() - t0,
         },
         "summary": S, "reps": reps,
     }
-    jp = HERE / "results_taskvector.json"
+    suffix = "" if variant is None else f"_{variant}"
+    jp = HERE / f"results_taskvector{suffix}.json"
     jp.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
-    make_tv_figure(cfg, results, HERE / "fig_taskvector.png")
-    print(f"\n=== Task-vector summary ({fid}) ===")
+    make_tv_figure(cfg, results, HERE / f"fig_taskvector{suffix}.png")
+    make_tv_net_figure(cfg, results, HERE / f"fig_taskvector_net{suffix}.png")
+    print(f"\n=== Task-vector summary ({fid}{suffix}) ===")
     for site in sites:
         g = S["geometry"][site]
         m = S["steering"][site]["mean_diff"]
+        o = S["steering"][site]["orthogonalized"]
         print(f"{site:>2s}: cos={g['train_val_cosine']['mean']:.3f} "
               f"||d||={g['delta_norm']['mean']:.2f} "
-              f"collapse={g['norm_collapse_ratio_median_over_mean']['mean']:.2f} "
-              f"test_impr={m['test_mse_improvement_pct']['mean']:.3f}% "
-              f"rec={m['test_recovery']['mean']:.3f}")
+              f"removed={g['visible_removed_energy_fraction']['mean']:.4f} "
+              f"test_old={m['test_mse_improvement_pct']['mean']:.3f}% "
+              f"test_net={m['test_mse_net_improvement_pct']['mean']:.3f}% "
+              f"orth_net={o['test_mse_net_improvement_pct']['mean']:.3f}% "
+              f"corr={m['test_residual_corr']['mean']:.4f}")
     print(f"saved {jp}")
     return results
 
 
 def _tv_select(curve):
     idx = int(np.argmax([r["mse_improvement_pct"] for r in curve]))
+    return curve[idx]["alpha"], idx
+
+
+def _tv_select_net(curve):
+    idx = int(np.argmax([r["mse_net_improvement_pct"] for r in curve]))
     return curve[idx]["alpha"], idx
 
 
@@ -1417,12 +1654,151 @@ def make_tv_figure(cfg, results, path: Path):
     plt.close(fig)
 
 
+def make_tv_net_figure(cfg, results, path: Path):
+    """Conditional-mean-baseline view: net MSE gain, residual corr, orth delta."""
+    style()
+    alphas = np.array(results["config"]["alphas"])
+    sites = results["config"]["sites"]
+    primary = sites[0]
+    reps = results["reps"]
+    S = results["summary"]
+    fig, axes = plt.subplots(2, 2, figsize=(13.2, 8.6), constrained_layout=True)
+    ax1, ax2, ax3, ax4 = axes.ravel()
+
+    def curve_stats(vecname, key):
+        arr = np.array([[row[key] for row in rep["steering"][primary][vecname]["test_curve"]]
+                        for rep in reps], dtype=float)
+        mean = arr.mean(axis=0)
+        sem = arr.std(axis=0, ddof=1) / np.sqrt(arr.shape[0]) if arr.shape[0] > 1 else 0 * mean
+        return mean, sem
+
+    clean_ax(ax1)
+    ax1.axhline(0, color="#9AA4B2", lw=0.8, ls=":")
+    for vecname, lab, col, mk in [("mean_diff", "mean-diff δ", BLUE, "o"),
+                                  ("orthogonalized", "orthogonalized δ⊥", CORAL, "s")]:
+        m, sem = curve_stats(vecname, "mse_net_improvement_pct")
+        ax1.errorbar(alphas, m, yerr=sem, marker=mk, ms=4, lw=1.6, capsize=2.5,
+                     color=col, label=lab)
+    ax1.set_xscale("symlog", linthresh=0.2)
+    ax1.set_xlabel("Steering strength α (symlog)")
+    ax1.set_ylabel("Test MSE_net vs conditional mean (%)")
+    ax1.set_title(f"(a) Net MSE gain beyond E[y|a,c] at {primary}")
+    ax1.legend(frameon=False, loc="best")
+
+    clean_ax(ax2)
+    ax2.axhline(0, color="#9AA4B2", lw=0.8, ls=":")
+    for vecname, lab, col, mk in [("mean_diff", "mean-diff δ", BLUE, "o"),
+                                  ("orthogonalized", "orthogonalized δ⊥", CORAL, "s")]:
+        m, sem = curve_stats(vecname, "residual_corr")
+        ax2.errorbar(alphas, m, yerr=sem, marker=mk, ms=4, lw=1.6, capsize=2.5,
+                     color=col, label=lab)
+    ax2.set_xscale("symlog", linthresh=0.2)
+    ax2.set_xlabel("Steering strength α (symlog)")
+    ax2.set_ylabel("Residual correlation (test)")
+    ax2.set_title("(b) Corr(y_steer − ymean, y_target − ymean)")
+    ax2.legend(frameon=False, loc="best")
+
+    clean_ax(ax3)
+    ax3.axhline(0, color="#9AA4B2", lw=0.8, ls=":")
+    xs = np.arange(len(sites))
+    w = 0.36
+    for j, (vecname, lab, col) in enumerate(
+            [("mean_diff", "mean-diff δ", BLUE),
+             ("orthogonalized", "orthogonalized δ⊥", CORAL)]):
+        y = [S["steering"][s][vecname]["test_mse_net_improvement_pct"]["mean"] for s in sites]
+        eh = [S["steering"][s][vecname]["test_mse_net_improvement_pct"]["ci95_half"]
+              for s in sites]
+        ax3.bar(xs + (j - 0.5) * w, y, w, yerr=eh, capsize=2.5, color=col,
+                alpha=0.88, label=lab)
+    ax3.set_xticks(xs, sites)
+    ax3.set_ylabel("Test MSE_net improvement (%)")
+    ax3.set_title("(c) Net gain by site (val selected on MSE_net; 3 reps)")
+    ax3.legend(frameon=False, loc="best")
+
+    clean_ax(ax4)
+    loo = [S["geometry"][s]["visible_loo_r2"]["mean"] * 100 for s in sites]
+    rem = [S["geometry"][s]["visible_removed_energy_fraction"]["mean"] * 100 for s in sites]
+    ax4.bar(xs - w / 2, loo, w, color=PURPLE, alpha=0.84,
+            label="visible ridge LOOCV R² (%)")
+    ax4.bar(xs + w / 2, rem, w, color=AMBER, alpha=0.90,
+            label="removed energy ‖proj δ‖²/‖δ‖² (%)")
+    ax4.set_xticks(xs, sites)
+    ax4.set_ylabel("Percent")
+    ax4.set_title("(d) Visible-(a,c) basis fitted on train differences")
+    ax4.legend(frameon=False, loc="best", fontsize=7.8)
+
+    fig.suptitle(f"Conditional-mean-controlled steering: {cfg['display_name']}",
+                 fontsize=12)
+    fig.savefig(path, dpi=250, bbox_inches="tight")
+    plt.close(fig)
+
+
+def make_tv_mirror_figure(cfg, out_dir: Path):
+    style()
+    order = [("original", "original", "results_taskvector.json"),
+             ("centered", "centered", "results_taskvector_centered.json"),
+             ("mirror", "zero-offset mirror", "results_taskvector_mirror.json")]
+    loaded = []
+    for key, lab, fn in order:
+        p = out_dir / fn
+        if p.exists():
+            loaded.append((key, lab, json.loads(p.read_text(encoding="utf-8"))))
+    if not loaded:
+        return
+    fig, axes = plt.subplots(2, 2, figsize=(12.6, 7.6), constrained_layout=True)
+    ax1, ax2, ax3, ax4 = axes.ravel()
+    xs = np.arange(len(loaded))
+    w = 0.36
+    for ax, field, title, ylabel in [
+        (ax1, ("steering", "test_mse_improvement_pct"),
+         "(a) Old metric: MSE improvement vs y(X0) baseline", "Test MSE improvement (%)"),
+        (ax2, ("steering", "test_mse_net_improvement_pct"),
+         "(b) New metric: MSE_net vs E[y|a,c] baseline", "Test MSE_net improvement (%)"),
+        (ax3, ("steering", "test_residual_corr"),
+         "(c) Residual correlation at net-selected α", "Residual correlation"),
+    ]:
+        clean_ax(ax)
+        ax.axhline(0, color="#9AA4B2", lw=0.8, ls=":")
+        for j, (vecname, vlab, col) in enumerate(
+                [("mean_diff", "mean-diff δ", BLUE),
+                 ("orthogonalized", "orthogonalized δ⊥", CORAL)]):
+            vals, errs = [], []
+            for key, lab, res in loaded:
+                primary = res["config"]["sites"][0]
+                s = res["summary"]["steering"][primary][vecname][field[1]]
+                vals.append(s["mean"])
+                errs.append(s["ci95_half"])
+            ax.bar(xs + (j - 0.5) * w, vals, w, yerr=errs, capsize=2.5,
+                   color=col, alpha=0.88, label=vlab)
+        ax.set_xticks(xs, [x[1] for x in loaded])
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+        ax.legend(frameon=False, loc="best")
+    clean_ax(ax4)
+    ax4.axhline(0, color="#9AA4B2", lw=0.8, ls=":")
+    gaps = [res["summary"]["sanity"]["baseline_condmean_gap_pct"]["mean"] for _, _, res in loaded]
+    ax4.bar(xs, gaps, 0.55, color=[CORAL if v < 0 else TEAL for v in gaps], alpha=0.88)
+    for i, v in enumerate(gaps):
+        ax4.text(i, v, f"{v:.1f}%", ha="center",
+                 va="bottom" if v >= 0 else "top", fontsize=8.3, color=INK)
+    ax4.set_xticks(xs, [x[1] for x in loaded])
+    ax4.set_ylabel("Excess of y(X0) baseline over E[y|a,c] (%)")
+    ax4.set_title("(d) Baseline–conditional-mean gap (test)")
+    fig.suptitle(f"Conditional-mean control and mirror DGPs ({cfg['formula_id']}, {loaded[0][2]['config']['sites'][0]})",
+                 fontsize=12)
+    fig.savefig(out_dir / "fig_taskvector_mirror_compare.png",
+                dpi=250, bbox_inches="tight")
+    plt.close(fig)
+
+
 # ============================== CLI ==============================
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", action="store_true")
     ap.add_argument("--crossfit", action="store_true")
     ap.add_argument("--taskvector", action="store_true")
+    ap.add_argument("--mirror", action="store_true",
+                    help="run centered and zero-offset mirror task-vector controls")
     ap.add_argument("--all", action="store_true")
     args = ap.parse_args()
     cfg = load_config()
@@ -1435,6 +1811,10 @@ def main():
         run_crossfit(cfg)
     if args.all or args.taskvector:
         run_taskvector(cfg)
+    if (args.all or args.mirror) and cfg["formula_id"] in ("hidden_abs", "hidden_quad"):
+        run_taskvector(cfg, variant="centered")
+        run_taskvector(cfg, variant="mirror")
+        make_tv_mirror_figure(cfg, HERE)
 
 
 if __name__ == "__main__":

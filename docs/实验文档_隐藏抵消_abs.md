@@ -8,12 +8,15 @@
 
 - 统一实验脚本：[experiment_suite.py](../experiments/hidden_abs/experiment_suite.py)
 - 配置：[config.json](../experiments/hidden_abs/config.json)
-- 运行：`python experiment_suite.py --all`（也可分别 `--probe` / `--crossfit` / `--taskvector`）
+- 运行：`python experiment_suite.py --all`；也可分别 `--probe` / `--crossfit` / `--taskvector` / `--mirror`。`--taskvector` 运行原 DGP 的改进版 steering；`--mirror` 额外运行 `centered` 与 `mirror` 两个 DGP 对照并绘制三版本比较图；`--all` 覆盖全部内容。
 - 产物：
   - [results_probe.json](../experiments/hidden_abs/results_probe.json)、[fig_stage_probe.png](../figures/fig_hidden_abs_stage.png)、[fig_token_probe.png](../figures/fig_hidden_abs_token.png)
   - [results_crossfit.json](../experiments/hidden_abs/results_crossfit.json)、[fig_crossfit.png](../figures/fig_hidden_abs_crossfit.png)
-  - [results_taskvector.json](../experiments/hidden_abs/results_taskvector.json)、[fig_taskvector.png](../figures/fig_hidden_abs_taskvector.png)
-  - 日志：[run.log](../experiments/hidden_abs/)
+  - [results_taskvector.json](../experiments/hidden_abs/results_taskvector.json)、[fig_taskvector.png](../figures/fig_hidden_abs_taskvector.png)、[fig_taskvector_net.png](../figures/fig_hidden_abs_taskvector_net.png)
+  - [results_taskvector_centered.json](../experiments/hidden_abs/results_taskvector_centered.json)、[fig_taskvector_centered.png](../figures/fig_hidden_abs_taskvector_centered.png)、[fig_taskvector_net_centered.png](../figures/fig_hidden_abs_taskvector_net_centered.png)
+  - [results_taskvector_mirror.json](../experiments/hidden_abs/results_taskvector_mirror.json)、[fig_taskvector_mirror.png](../figures/fig_hidden_abs_taskvector_mirror.png)、[fig_taskvector_net_mirror.png](../figures/fig_hidden_abs_taskvector_net_mirror.png)
+  - 三版本比较图：[fig_taskvector_mirror_compare.png](../figures/fig_hidden_abs_taskvector_mirror_compare.png)
+  - 日志：[run.log](../experiments/hidden_abs/) 与 [run_taskvector_enhanced.log](../experiments/hidden_abs/)（日志被 `.gitignore` 排除，仅保留在本地）
 
 ## 1. 目标与协议
 
@@ -22,7 +25,7 @@
 - 原始输入基线：OLS 线性 `[a,b,c]` 与全二次项（含 `ab`、`a²` 等，作为构造上的上界对照）。
 - Token 级探针：`E0/FD1–FD3` 逐列 token，`CA1/CA2` 逐 CLS0–7 与 feature token，`CA3` 逐 CLS。
 - 跨拟合：20 个独立拟合（DGP seed 100–119，`N_QUERY=2048`），4 折分组 CV（`group_seed=4242`），对 `ab` 与 `y` 计算 within-fit / pooled-within / cross-fit R²、组内 `corr²`、`|bias|`，以及跨拟合原始空间探针权重余弦。
-- Task vector / steering：*Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917；下文简称 WCL，取自标题中的 “Where Computation Lives”）Appendix G 协议；用 3 组随机种子各运行一遍，种子对为 `(model_seed, steering_seed)=(42,43),(43,44),(44,45)`；乘性 batch `X` vs 加性 batch `X_add`（`b=0`），`target_y=y(X)`、`baseline_y=y(X_add)=c`；`δ = mean[h(X)] − mean[h(X_add)]`（train 512），`α∈{0,0.1,0.2,0.5,1,1.5,2,3,5,10}` 在 val 256 上按最大 MSE 改善选择，test 256 报告；注入 `L0`（`icl_blocks[0]` 输入，1024 维，仅查询行）/`L2`/`L5`/`LN`；对照 random（同范数）、shuffled δ、负方向 −δ。
+- Task vector / steering：*Where Computation Lives Inside TabPFN: Causal Localisation of Attention Head Function*（Gupta et al., arXiv:2606.12917；下文简称 WCL，取自标题中的 “Where Computation Lives”）Appendix G 协议；用 3 组随机种子各运行一遍，种子对为 `(model_seed, steering_seed)=(42,43),(43,44),(44,45)`；乘性 batch `X` 与加性 batch `X0`（令 `b=0`），`target_y=y(X)`、旧基线 `baseline_y=y(X0)=c`；`δ = mean[h(X)] − mean[h(X0)]`（train 512），`α∈{0,0.1,0.2,0.5,1,1.5,2,3,5,10}` 在 val 256 上选择，test 256 报告；注入 `L0`（`icl_blocks[0]` 输入，1024 维，仅查询行）/`L2`/`L5`/`LN`；对照 random（同范数）、shuffled δ、负方向 −δ。改进版在完全相同的协议上增加四项内容：解析条件均值基线 `y_mean=E[y|a,c]`，净增益 `MSE_net`，去均值残差相关 `residual_corr`，以及用可见 `(a,c)` 正交化后的方向 `δ_perp`；同时保留旧 `α` 选择与新增净增益 `α` 选择两套验证集选参结果。
 - 内部列序与 token 语义（`random_state=42`，C=4，`FEATURE_SHIFT_METHOD="shuffle"`）：内部列为 `[fp, c, a, b]`，token 分组为 `col0={a,c,fp}`、`col1={a,b,c}`、`col2={a,b,fp}`、`col3={b,c,fp}`。
 
 ## 2. 主结果：阶段级线性探针（20 seeds，mean ± std）
@@ -133,49 +136,100 @@
 
 ## 5. Task vector / activation steering
 
-协议与 ab+c 相同：[experiment_suite.py](../experiments/hidden_abs/experiment_suite.py) `--taskvector`，用 3 组随机种子各运行一遍（种子对 `(42,43)、(43,44)、(44,45)`），乘性 `X` vs 加性 `X_add`（`b=0`），`target_y = y(X)`，`baseline_y = y(X_add) = c`。
+### 5.1 协议保持与新增评估口径
 
-**基础校验（3 次运行）**：full test R² `0.999 ± 0.000`；additive batch 预测对 control target `c` 的 MSE `0.001 ± 0.000`；additive batch 预测对 full target 的 MSE `1.672 ± 0.093`；`target_mse_gap`（`y` 与 `c` 的 MSE）`1.712 ± 0.101`。
+实验协议与原轮保持一致：固定支持集，查询集置 `b=0` 得到 `X0`，在 `L0`、`L2`、`L5`、`LN` 注入 `αδ`，3 组随机种子 `(model_seed, steering_seed)=(42,43)、(43,44)、(44,45)`，train 512 / val 256 / test 256，`α∈{0,0.1,0.2,0.5,1,1.5,2,3,5,10}`。旧基线为 `y0 = y(X0) = c`，目标为 `y_target = y(X)`。新增四项处理：
 
-**几何量（mean ± std）**
+1. **条件均值基线**：令 `y_mean = E[y|a,c] = c - q a`，其中 `q = sqrt(2/π) ≈ 0.79788456`。净 MSE 增益定义为
+   `MSE_net = 100 × [MSE(y_mean, y_target) − MSE(y_steer, y_target)] / MSE(y_mean, y_target)`。
+   旧改善为 `100 × [MSE(y0, y_target) − MSE(y_steer, y_target)] / MSE(y0, y_target)`。两者分别衡量相对 `b=0` 原始基线和对条件均值的净增益。
+2. **残差化评估**：`residual_corr = Corr(y_steer − y_mean, y_target − y_mean)`，其中 `y_steer` 为注入后的测试预测，`y_mean` 与 `y_target` 按查询行对齐。
+3. **方向正交化**：在 train 的 512 条逐样本激活差 `D_i = h(X_i) − h(X0_i)` 上拟合多输出岭回归
+   `D_c = Z B + ε,  Z = 标准化后的 [a,c]`，
+   `B = (ZᵀZ + λI)⁻¹ Zᵀ D_c`，λ 在 `logspace(-4,4,17)` 上按逐行留一交叉验证选择。`B` 的 2 行张成激活空间中被可见 `(a,c)` 线性预测的方向；将 `δ = mean(D)` 投影到其正交补得到 `δ_perp = δ − V(Vᵀδ)`，`V` 为 `B` 行空间正交基。逐样本残差均值在含截距的岭回归下恒为零，因此正交化施加在均值方向 `δ` 上。
+4. **镜像 DGP 对照**：运行原 DGP、按意见给出的字面中心化公式 `centered`，以及修正后的零偏置镜像 `mirror`。`centered` 使用 `y = a(b − |b| + q) + c`（代码中 `q = √(2/π)`，替代意见中的 `0.798`），其条件均值等于 `c`，但在 `b=0` 时 `y(X0) = c + q a`。`mirror` 使用 `y = a(b − |b| + q b²) + c`，同时满足 `y(X0) = c` 与 `E[y|a,c] = c`。各版本公式与基础校验如下：
 
-| 位置 | train–val 余弦 | ‖δ‖ | per-sample 差分中位数 | collapse (median/‖δ‖) |
-|---|---|---|---|---|
-| L0 | 0.995 ± 0.005 | 15.00 ± 1.32 | 25.16 ± 3.33 | 1.67 ± 0.07 |
-| L2 | 0.993 ± 0.005 | 16.71 ± 1.74 | 32.10 ± 3.56 | 1.92 ± 0.05 |
-| L5 | 0.988 ± 0.005 | 18.30 ± 1.71 | 36.89 ± 4.38 | 2.01 ± 0.05 |
-| LN | 0.986 ± 0.002 | 1.64 ± 0.10 | 3.21 ± 0.12 | 1.96 ± 0.13 |
+| 版本 | 公式 | `y(X0)` | `E[y\\|a,c]` | 基线相对条件均值 MSE 差 `baseline_condmean_gap_pct` | full test R² |
+|---|---|---|---|---:|---:|
+| 原 DGP | `y = a(b − \\|b\\|) + c` | `c` | `c − q a` | 51.6 ± 1.8% | 0.9994 ± 0.0003 |
+| `centered`（字面） | `y = a(b − \\|b\\| + q) + c` | `c + q a` | `c` | 51.6 ± 1.8% | 1.0000 ± 0.0000 |
+| `mirror`（零偏置） | `y = a(b − \\|b\\| + q b²) + c` | `c` | `c` | 0.0 ± 0.0% | 0.9978 ± 0.0017 |
 
-**Steering 结果（test 在 val 选出 α 下）**
+`baseline_condmean_gap_pct = 100 × [MSE(y0,y_target) − MSE(y_mean,y_target)] / MSE(y_mean,y_target)`。原 DGP 的 51.6% 来自有限样本：条件均值基线比 `y(X0)` 基线的 MSE 低 51.6%（相对条件均值 MSE 计），对应相对旧基线的样本降幅上限约 34.0%；理论渐近上限为相对旧基线 31.8%。`centered` 的该指标与评估目标同解，因为 `y0` 与 `y_mean` 的差仍为 `q a`。`centered` 在 `b=0` 时取 `c + q a`，`y(X0)` 与 `E[y|a,c]` 仍不相等，所以旧基线口径继续保留 51.6% 的差距。`mirror` 两个量都等于 `c`，差距精确为 0。
 
-| 位置 | val 选出 α | test MSE 改善 (%) | test recovery | test recovery (gap>0.2) | test 最优 MSE 改善（扫 α，仅参考） |
-|---|---|---|---|---|---|
-| L0 | [1.5, 2.0, 2.0] | +28.95 ± 3.77 | 2.553 ± 1.538 | 0.722 ± 0.086 | +30.93 ± 2.09 |
-| L2 | [2.0, 3.0, 3.0] | +22.25 ± 4.29 | 4.271 ± 2.114 | 0.660 ± 0.154 | +22.25 ± 4.29 |
-| L5 | [3.0, 3.0, 3.0] | +18.71 ± 3.92 | 3.315 ± 1.054 | 0.452 ± 0.077 | +18.71 ± 3.92 |
-| LN | [1.5, 0.0, 0.0] | +2.44 ± 0.34 | 0.061 ± 0.086 | 0.021 ± 0.005 | +2.44 ± 0.34 |
+**基础校验（3 次运行）**：原 DGP full test R² `0.999 ± 0.000`；加性 batch 预测对控制目标 `c` 的 MSE `0.001 ± 0.000`；对 full target 的 MSE `1.672 ± 0.093`；`target_mse_gap`（`y` 与 `c` 的差异）`1.712 ± 0.101`；条件均值目标 MSE `1.129 ± 0.054`。`centered` 的基础校验数值与原 DGP 相同（两者 `y_target − y_mean` 与 `y_target − y0` 的平方误差逐行一致）。`mirror` 的 `target_mse_gap` 与条件均值目标 MSE 均为 `1.48 ± 0.47`。
 
-L0 对照（test，val 选 α）：random 选中 α `[10,5,5]`，MSE `+15.51 ± 8.55%`；shuffled δ 选中 `[10,5,10]`，MSE `+20.03 ± 6.70%`；负方向 `−δ` 选中 `[0,0,0]`，MSE `+2.33 ± 0.32%`（≈α=0 时 predict 相对解析 baseline 的微小偏差）。LN 对照：random `+2.31 ± 0.33%`、shuffled `+2.26 ± 0.22%`、negative `+2.46 ± 1.02%`。
+### 5.2 几何量与正交化信息（原 DGP，mean ± std）
+
+| 位置 | train–val 余弦 | `‖δ‖` | per-sample 差分中位数 | collapse (median/`‖δ‖`) | visible ridge λ | LOOCV R² | rank | 被移除能量 | `‖δ_perp‖` | `cos(δ_perp, δ)` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| L0 | 0.995 ± 0.005 | 15.00 ± 1.32 | 25.16 ± 3.33 | 1.67 ± 0.07 | 316.2 | 0.002 ± 0.001 | 2 | 21.3% | 13.3 ± 1.6 | 0.887 ± 0.029 |
+| L2 | 0.993 ± 0.006 | 16.71 ± 1.74 | 32.10 ± 3.56 | 1.92 ± 0.05 | 77.2 | 0.025 ± 0.012 | 2 | 5.0% | 16.3 ± 1.2 | 0.975 ± 0.029 |
+| L5 | 0.988 ± 0.005 | 18.30 ± 1.71 | 36.89 ± 4.38 | 2.01 ± 0.05 | 31.6 | 0.051 ± 0.022 | 2 | 4.3% | 17.9 ± 1.3 | 0.978 ± 0.019 |
+| LN | 0.986 ± 0.002 | 1.64 ± 0.10 | 3.21 ± 0.12 | 1.96 ± 0.13 | 31.6 | 0.054 ± 0.014 | 2 | 9.5% | 1.56 ± 0.06 | 0.951 ± 0.018 |
+
+可见 `(a,c)` 对逐样本激活差的线性预测能力很弱（LOOCV R² 0.002–0.054），但从 512 条差分中拟合出的两条回归方向仍承载了 `δ` 的 4.3%–21.3% 能量。移除这部分后 `δ_perp` 与 `δ` 的余弦为 0.887–0.978，范数保持接近。
+
+### 5.3 Steering 结果（原 DGP）
+
+下表左侧为原始 `δ`，右侧为 `δ_perp`；`val α` 为验证集选出的 `α` 列表，`test old` 为相对 `y(X0)` 的 MSE 改善，`test net` 为相对 `y_mean` 的净 MSE 改善，`corr` 为测试集去均值残差相关。原 `δ` 的净选参与旧选参给出相同的 `α` 列表（L0 `[1.5,2.0,2.0]`、L2 `[2.0,3.0,3.0]`、L5 `[3.0,3.0,3.0]`、LN `[1.5,0.0,0.0]`）；`δ_perp` 的净选参同表。
+
+| 位置 | `δ`: val α | `δ`: test old (%) | `δ`: test net (%) | `δ`: corr | `δ_perp`: val α | `δ_perp`: test old (%) | `δ_perp`: test net (%) | `δ_perp`: corr |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| L0 | [1.5,2,2] | +28.95 ± 3.77 | −7.67 ± 5.06 | −0.039 ± 0.079 | [3,2,3] | +30.8 ± 2.9 | −4.92 ± 4.32 | +0.018 ± 0.089 |
+| L2 | [2,3,3] | +22.25 ± 4.29 | −17.8 ± 5.7 | −0.032 ± 0.057 | [2,3,3] | +23.9 ± 3.2 | −15.4 ± 3.4 | −0.023 ± 0.040 |
+| L5 | [3,3,3] | +18.71 ± 3.92 | −23.2 ± 5.8 | −0.026 ± 0.020 | [3,3,3] | +18.9 ± 2.5 | −22.9 ± 3.9 | −0.017 ± 0.012 |
+| LN | [1.5,0,0] | +2.43 ± 0.34 | −47.9 ± 1.2 | +0.037 ± 0.052 | [1.5,0,0] | +2.47 ± 0.37 | −47.8 ± 1.2 | +0.036 ± 0.051 |
+
+原 `δ` 在 L0 的验证集旧改善为 `+34.7 ± 3.9%`，验证集净增益为 `−3.05 ± 3.4%`；test recovery 在净选参下为 `2.55 ± 1.54`。对照（L0，test，val 选 α）：random 旧 `+15.5 ± 8.6%`、净 `−28.2 ± 14.0%`、corr `+0.015 ± 0.077`；shuffled 旧 `+20.0 ± 6.7%`、净 `−21.3 ± 12.0%`、corr `+0.013 ± 0.057`；negative 旧 `+2.33 ± 0.32%`、净 `−48.0 ± 1.3%`、corr `+0.037 ± 0.051`。LN 对照的旧改善为 `+2.3%` 至 `+2.5%`，净增益均在 `−48%` 附近。
 
 ![Task-vector steering (hidden_abs)](../figures/fig_hidden_abs_taskvector.png)
 
-**关键解读（必须连同混杂一起读）**：
+**原始条件均值基线与旧基线的对照。** 验证集旧 MSE 改善在 L0–L5 显著为正，但该改善以 `y(X0)=c` 为参照；相对解析条件均值 `c−qa` 的净增益全为负。
 
-1. 表面上与 ab+c 不同：hidden_abs 上 mean-diff steering 带来很大 MSE 改善（L0 +29%，L2 +22%，L5 +19%），方向几何高度稳定（余弦 ≥0.988），说明 steering 确实改变了模型输出。
-2. **但这里有严重的条件均值混杂**。加性查询 batch 把 `b` 置 0，查询可见特征只有 `(a, 0, c)`；而 `target_y = a(b−|b|)+c` 用的是原始 `b`。对独立 `b ~ N(0,1)`，给定 `(a, c)` 的最优预测并非 `c`，而是 `E[y|a,c] = c + a·E[b−|b|] = c − 0.798 a`（因为 `E[b−|b|] = −E|b| = −√(2/π) ≈ −0.798 ≠ 0`）。仅用加性查询中可见的 `a` 就能把 MSE 降低最多 `0.798² / E[(b−|b|)²] = 0.637/2 ≈ 31.8%`（种子对 (42,43) 那次运行的有限样本：val 34.8%、test 34.3%）。steering 在 L0/L2/L5 的 test 改善（29%/22%/19%）恰好落在这个上限附近，且对照组在较大 α 下也能获得 15–20% 改善（同样是在向“依赖 `a` 的条件均值”偏移，而非样本特异恢复）。因此这些大幅恢复**不能**解读为“task vector 成功恢复了隐藏中间量 `a(b−|b|)` 的样本特异计算”；它主要反映模型输出向 `c − 0.798a` 这一条件均值靠拢。
-3. 佐证：test recovery 均值 2.55–4.27 远大于 1，说明预测位移相对逐样本 gap 的行为是重尾/过冲的；`recovery_gap_gt_0.2` 只有 0.72/0.66/0.45。要真正检验 hidden_abs 的因果恢复，需要 (a) 用“最优加性特征条件均值 `c − 0.798a`”作为对照 baseline，或 (b) 构造条件均值无泄漏的隐藏公式（例如只让 b 以奇函数进入，使 `E[y|a,0,c]=c`）。这两点超出本轮统一协议，已在局限中记录。
-4. LN 的 val 在 3 次运行中的 2 次选 `α=0`，test 改善仅 +2.4%（与 α=0 偏差同量级），说明深层末端的 mean-diff 方向基本不携带可注入的恢复信息。
+![Conditional-mean-controlled steering (hidden_abs)](../figures/fig_hidden_abs_taskvector_net.png)
+
+**条件均值控制下的 steering（hidden_abs，原 DGP）。** (a) `MSE_net` 随 α 的曲线；(b) 残差相关；(c) 各位置净增益柱状图；(d) 可见 `(a,c)` 岭回归的 LOOCV R² 与被移除的 `δ` 能量比例。
+
+### 5.4 镜像 DGP 对照
+
+| 版本 | 位置 | `δ`: test old (%) | `δ`: test net (%) | `δ`: corr | `δ_perp`: test net (%) | `δ_perp`: corr |
+|---|---|---:|---:|---:|---:|---:|
+| `centered` | L0 | +28.2 ± 2.1 | −8.80 ± 2.09 | −0.074 ± 0.029 | −8.76 ± 4.33 | −0.030 ± 0.006 |
+| `centered` | L2 | +23.6 ± 1.7 | −15.8 ± 3.3 | −0.029 ± 0.031 | −18.2 ± 2.8 | −0.018 ± 0.025 |
+| `centered` | L5 | +10.0 ± 2.3 | −36.4 ± 2.6 | +0.022 ± 0.034 | −38.6 ± 0.6 | +0.020 ± 0.043 |
+| `centered` | LN | +1.85 ± 0.57 | −48.8 ± 1.1 | +0.035 ± 0.052 | −48.8 ± 1.1 | +0.035 ± 0.052 |
+| `mirror` | L0 | −0.14 ± 0.43 | −0.14 ± 0.43 | +0.017 ± 0.054 | −1.21 ± 2.38 | +0.021 ± 0.057 |
+| `mirror` | L2 | −0.02 ± 0.57 | −0.02 ± 0.57 | +0.021 ± 0.060 | +0.08 ± 0.68 | +0.023 ± 0.057 |
+| `mirror` | L5 | +0.01 ± 0.62 | +0.01 ± 0.62 | +0.020 ± 0.059 | +0.05 ± 0.65 | +0.021 ± 0.057 |
+| `mirror` | LN | −0.10 ± 0.74 | −0.10 ± 0.74 | +0.013 ± 0.076 | −0.08 ± 0.71 | +0.015 ± 0.073 |
+
+`centered` 的 `δ` 验证集 α 在 L0 为 `[1.5,1.5,2.0]`，测试集旧改善 `+28.2%`，净增益 `−8.80%`；`δ_perp` 在 L0 的旧改善 `+28.3 ± 2.4%`，净增益 `−8.76%`。`centered` 上 `δ_perp` 的 `cos(δ_perp,δ)` 为 L0 0.922、L2 0.957、L5 0.982、LN 0.984，被移除能量为 L0 15.0%、L2 8.3%、L5 3.5%、LN 3.2%。
+
+`mirror` 上 `δ` 在所有位点的验证集净选参 α 均为 `[0.0, 0.0, 0.0]`，旧改善与净增益相等，全部落在 `±1%` 以内。`mirror` 的 L0 对照净增益为 random `+0.16 ± 0.62%`、shuffled `+0.08 ± 0.59%`、negative `+0.46 ± 0.50%`，三项都在噪声范围内。`mirror` 上 `δ_perp` 的 L0 净增益 `−1.21 ± 2.38%`、L2 `+0.08%`、L5 `+0.05%`、LN `−0.08%`，没有出现稳定的正增益。
+
+![Mirror DGP comparison (hidden_abs)](../figures/fig_hidden_abs_taskvector_mirror_compare.png)
+
+**原 DGP、字面中心化与零偏置镜像的 L0 对照。** (a) 旧 `y(X0)` 基线的 MSE 改善；(b) 相对条件均值的 `MSE_net`；(c) 净选参下的残差相关；(d) 基线相对条件均值的 MSE 差；`mirror` 该值为 0。
+
+### 5.5 解读
+
+1. **原 DGP 上旧基线的正改善完全来自条件均值偏移。** `δ` 在 L0–L5 的旧改善为 `+18.7%` 至 `+29.0%`，净增益在所有位置为负（L0 `−7.7%`、L2 `−17.8%`、L5 `−23.2%`、LN `−47.9%`）；测试集残差相关在 L0–L5 介于 `−0.039` 与 `−0.026` 之间，绝对值很小。加入 `δ` 后模型输出向 `c − q a` 偏移，超过条件均值后的预测与 `y_target − y_mean` 不相关。
+2. **正交化没有带来正净增益。** `δ_perp` 在各位置的净增益为负（L0 `−4.9%`，L2 `−15.4%`，L5 `−22.9%`，LN `−47.8%`），残差相关接近零。`δ` 本身已经缺少超越条件均值的样本特异信息，投影掉可见 `(a,c)` 可预测的激活方向后没有产生可注入的隐藏中间量恢复。
+3. **字面 `centered` 公式解决了条件均值泄露，同时保留了 `b=0` 偏移。** 该公式满足 `E[y|a,c]=c`，但在 `b=0` 时 `y=c+qa`，所以旧基线仍比条件均值差 `51.6%`（相对条件均值 MSE 计），旧改善继续显示 `+28%` 的假象；改用条件均值基线后，各位置净增益依然为负（L0 `−8.8%`、L2 `−15.8%`、L5 `−36.4%`、LN `−48.8%`）。这直接展示了评估基准一致性对结论的影响。
+4. **零偏置 `mirror` 对照使捷径上限归零，所有增益消失。** 该 DGP 同时满足 `y(X0)=c` 与 `E[y|a,c]=c`，`baseline_condmean_gap_pct=0%`；`δ` 和 `δ_perp` 的测试净增益都在 `±1.2%` 以内，残差相关接近 0，验证集普遍选 `α=0`。`mirror` 的 hidden 项 `a(b−|b|+qb²)` 均值为零，方差约 1.375（原 DGP 的 `a(b−|b|)` 理论方差为 2），目标尺度略小，实验结论与 `centered`、原 DGP 的净指标一致。
+5. **LN 的注入没有净增益。** 各版本的 `δ` 与 `δ_perp` 在 LN 的净增益均为 `−48%` 左右，验证集多次选择 `α=0`；`α=0` 时的负值来自模型对条件均值基线的样本外预测误差，与方向无关。深层末端的 mean-diff 方向不携带可泛化的恢复信息。
 
 ## 6. 结论（本公式）
 
 - 在“隐藏/抵消”公式 `y = ab − sign(a)|ab| + c` 上，`ab` 与 `y` 的线性可解码性在早期明显解耦：`FD1–FD3` 中 `f=a|b|`（0.88–0.90）与 `y`（0.85–0.91）已经很强，而 `ab` 仅 0.66–0.82；到 `CA2` 后三者收敛到 0.98–0.99。早期 `y` 的高分可由线性 `c` 与 `a` 分量解释（`E0` 原始线性基线对 `y` 为 0.560，对 `f` 为 0.638），不能解读为模型先算出了 `y` 或 `ab`。
 - Token 层面，`ab` 仍受 `{a,b}` 共现约束（`FD1` 的 `col2` 0.616，`col1` 0.317；`col0/col3`≈0），而 `y` 在含 `c` 的 `col1` 上更早更高（0.667→0.820）；列聚合向 CLS 汇聚（CA2 CLS_all 0.981 vs FEAT_all 0.923）。
 - 跨拟合方面，FD1–FD3 原始 cross-fit R² 为负、`corr²` 0.31–0.73；`L2–L7` 恢复至 `ab` 0.874–0.934 / `y` 0.964–0.984；权重余弦持续偏低（0.25–0.51），提示不要以原始权重余弦判断子空间不变性。
-- Task vector 上 mean-diff 方向高度可复现（余弦 ≥0.988），注入在 L0–L5 能显著降低 MSE（+19%～+29%），但该改善接近“加性查询可见特征的最优条件均值 `c−0.798a`”的理论上限（约 31.8%），对照组大 α 也有 15–20% 改善；因此不能作为“恢复了样本特异隐藏中间量”的证据。这是本轮公式替换中最重要的方法学警示。
+- Task vector 上 mean-diff 方向高度可复现（余弦 ≥0.986），注入后在旧 `y(X0)` 基线口径下 L0–L5 的 MSE 改善为 +19%～+30%。改用解析条件均值 `c−qa` 基线后，`δ` 与 `δ_perp` 在所有位置的净增益都为负（L0 −7.7%/−4.9%，L2 −17.8%/−15.4%，L5 −23.2%/−22.9%，LN −47.9%/−47.8%），测试残差相关接近零。字面 `centered` 公式仍满足 `b=0` 时 `y=c+qa`，旧基线保留 +28% 的表观改善，净增益同样为负；同时满足 `y(X0)=E[y|a,c]=c` 的零偏置 `mirror` 公式上，所有净增益落在 ±1.2% 以内。旧基线下的大幅改善由条件均值偏移解释，改变评估基线并正交化方向后没有留下可检测的样本特异隐藏中间量恢复。
 
 ## 7. 局限
 
 - 仅 `TabPFN-3.5-fast` 单权重组、`n_estimators=1`、`random_state=42`；`ab`/`y` 探针为相关性的线性读出，非因果。
 - Token 分组由默认列 shuffle/group_size=3 决定，4 列循环分组导致每个 token 含 2 个原始特征（+fp），不是 leave-one-out 设计，语义结论受分组结构影响。
 - 跨拟合仅 4 折，`cross-fit` 原始 R² 在 FD3 等阶段方差大，应同时看 `corr²` 与 `|bias|`；Ridge 权重余弦在相关高维表示下不可靠。
-- Task vector 只测 mean-diff 方向与 4 个 hook 点；hidden_abs 的 task-vector 结果存在条件均值混杂（见第 5 节），需要专门设计的对照 baseline 才能分离真正的因果恢复。
+- Task vector 只测 3 组随机种子、256 行 test 与 4 个 hook 点；`mirror` 的隐藏项方差约 1.375，小于原 DGP 的 2；正交化只用可见 `(a,c)` 的线性岭回归方向，二维行空间以外的可见依赖不在投影范围内。
